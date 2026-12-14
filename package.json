@@ -1,6 +1,6 @@
 {
   "name": "hartii-miner",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local SHA-256 mining pool for ASICs on your LAN. Merge-mines Quai (SOAP) and Hathor (HTR).",
   "type": "module",
   "license": "MIT",

@@ -29,6 +29,14 @@ export function renderTable(s, { balance } = {}) {
   out.push('Expected values (pure luck, not a promise; nothing here confirms any payment):');
   out.push(`  Hathor: ${e.hathorBlocksPerDay == null ? 'no template yet' : `${e.hathorBlocksPerDay.toExponential(2)} blocks/day, ~${e.hathorHtrPerDay.toExponential(2)} HTR/day found; your ${HATHOR_MINER_SHARE_PERCENT}% is paid in QUAI by Hartii`}`);
   out.push(`  Quai:   ${e.quaiTargetHitsPerDay == null ? 'no template yet' : `${e.quaiTargetHitsPerDay.toExponential(2)} target-meeting shares/day (QUAI per share is decided by the network, not computed here)`}`);
+  const eg = s.earnings;
+  if (eg) {
+    const q = (v) => (v == null ? 'n/a' : v < 0.01 ? v.toExponential(2) : v.toFixed(3)), e = (v) => (v == null ? 'n/a' : v.toFixed(2));
+    out.push('Estimated earnings per day (hashrate x live targets; lumpy lottery, not a promise):');
+    for (const l of eg.lanes) if (l.hashrate) out.push(`  ${pad(l.lane, 34)}${pad(q(l.quaiPerDay) + ' QUAI', 16)}${e(l.eurPerDay)} EUR`);
+    out.push(`  ${pad('TOTAL', 34)}${pad(q(eg.totalQuaiPerDay) + ' QUAI', 16)}${e(eg.totalEurPerDay)} EUR${eg.quaiEur ? `   (1 QUAI = ${eg.quaiEur} EUR)` : '   (no price yet)'}`);
+    out.push(`  measured: ${eg.rejectPct == null ? 'no shares yet' : `${eg.rejectPct.toFixed(2)}% shares rejected, ${(eg.staleAcceptedPct ?? 0).toFixed(2)}% accepted inside the stale grace`}${eg.networkRejectPct == null ? '' : `; ${eg.networkRejectPct.toFixed(0)}% of network submits refused`}`);
+  }
   if (balance) out.push(`  Hartii Hathor address ${balance.address}: ${balance.htr.toFixed(2)} HTR (public explorer, read-only)`);
   if (s.logs?.length) { out.push(''); out.push(...s.logs); }
   return out.join('\n');

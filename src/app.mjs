@@ -15,6 +15,7 @@ import { Notifier } from './notify.mjs';
 import { KawServer } from './kawpow/server.mjs';
 import { checkQuaiAddress } from './address.mjs';
 import { checkHathorAddress } from './hathor/address.mjs';
+import { PriceFeed, estimateEarnings, fetchWorkshareReward } from './earnings.mjs';
 import { isLoopback } from './security.mjs';
 import { buildKawJob, kawBlockHex } from './kawpow/jobs.mjs';
 
@@ -51,6 +52,8 @@ export class MinerApp extends EventEmitter {
     this.notifier = new Notifier({ command: this.cfg.notify?.command ?? null, minGapMs: this.cfg.notifyMinGapMs ?? 60_000 });
     this.guard = new HathorGuard({ file: this.cfg.guardFile ?? null, mode: this.cfg.hathorGuard ?? 'ab', proveAfter: this.cfg.guardProveAfter ?? 3, onEvent: (e) => this.#guardEvent(e) });
     this.wsTrigger = null; this.pollKaw = null;
+    // public prices are read only when asked for (cfg.prices, on in the CLI); tests and offline runs make no price request
+    this.prices = this.cfg.prices ? new PriceFeed({ fetchImpl: this.cfg.priceFetch }) : null; this.workshareReward = null;
     if (this.kaw) {
       this.kaw.on('candidate', (c) => this.#quaiSubmit(c, 'kawpow', kawBlockHex(c.job, c.nonce, c.mix)).then(() => this.#checkGoal()));
       this.kaw.on('log', (m) => this.log(m));
@@ -74,6 +77,7 @@ export class MinerApp extends EventEmitter {
     const pollSha = loop(() => this.#pollQuai('sha'), this.cfg.quaiPollMs);
     const pollScrypt = this.scrypt ? loop(() => this.#pollQuai('scrypt'), this.cfg.quaiPollMs) : null;
     if (this.cfg.hathor) loop(() => this.#pollHathor(), this.cfg.hathorPollMs);
+    if (this.prices) loop(async () => { this.workshareReward = (await fetchWorkshareReward(this.quai)) ?? this.workshareReward; this.prices.peek(); }, 10 * 60_000);
     // KawPoW templates are fetched only while a GPU miner is connected (no idle load on the public RPC)
     if (this.kaw) this.pollKaw = loop(() => (this.kaw.sessions.size ? this.#pollKaw() : Promise.resolve()), this.cfg.quaiPollMs);
     if (this.cfg.quaiWs) {
@@ -215,9 +219,12 @@ export class MinerApp extends EventEmitter {
       hathorHtrPerDay: ht ? shaRate * day / 2 ** ht.weight * Number(ht.outputs.reduce((a, o) => a + o.value, 0n)) / 100 : null,
       quaiTargetHitsPerDay: quaiT ? shaRate * day * Number(BigInt('0x' + quaiT) * 1_000_000n / (1n << 256n)) / 1e6 : null,
     };
-    return { at: now, uptimeSec: Math.round((now - this.started) / 1000), quaiAddress: this.cfg.quaiAddress, hathorAddress: this.cfg.hathor ? this.cfg.hathorAddress : null,
+    const snap = { at: now, uptimeSec: Math.round((now - this.started) / 1000), quaiAddress: this.cfg.quaiAddress, hathorAddress: this.cfg.hathor ? this.cfg.hathorAddress : null,
       ports: { sha: this.sha.port, scrypt: this.scrypt?.port ?? null, kawpow: this.kaw?.port ?? null }, workers, shaHashrate: shaRate, scryptHashrate: scRate, kawpowHashrate: kawRate,
       shares: { accepted: this.sha.totals.accepted + (this.scrypt?.totals.accepted ?? 0) + (this.kaw?.totals.accepted ?? 0), rejected: this.sha.totals.rejected + (this.scrypt?.totals.rejected ?? 0) + (this.kaw?.totals.rejected ?? 0), staleAccepted: this.sha.totals.staleAccepted + (this.scrypt?.totals.staleAccepted ?? 0) + (this.kaw?.totals.staleAccepted ?? 0), reasons: { ...this.sha.totals.reasons } },
       lanes: this.lanes, hathorJob: this.sha.current ? { active: this.sha.current.hathorActive, skip: this.sha.current.hathorSkipReason } : null, est, guard: this.guard.toJSON(), goal: this.cfg.goal, networkAccepted: this.accepted(), logs: this.logs.slice(-6) };
+    const px = this.prices?.peek() ?? null;
+    snap.earnings = estimateEarnings(snap, { quaiEur: px?.quaiEur ?? null, htrEur: px?.htrEur ?? null, workshareReward: this.workshareReward });
+    return snap;
   }
 }

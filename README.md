@@ -1,85 +1,160 @@
 # Hartii Miner
 
-Open source (MIT), zero dependencies, Node 20+. It is a small mining pool that runs on your own machine. Your SHA-256 ASICs on the LAN connect to it, and it mines two chains with the same hash:
+Open source (MIT), zero dependencies, Node 20+. A small mining pool that runs on your own machine. Your ASICs and GPUs connect to it and it feeds them Quai work straight from the public Quai RPC. You do not need to run a Quai node and nothing in Quai has to be forked.
 
-- **Quai**, through SOAP SHA work from the public Quai RPC. Block rewards go to **your** Quai address.
-- **Hathor (HTR)**, merge-mined by putting the Hathor commitment in the same coinbase.
-- Bonus lane: Scrypt work for Quai (port 3334), no merge coin.
+| Your hardware | Port | What the hash earns |
+|---|---|---|
+| SHA-256 ASIC (Antminer, Bitaxe, ...) | 3333 | Quai workshares and blocks, plus a free Hathor (HTR) lottery ticket on the same hash |
+| Scrypt ASIC | 3334 | Quai workshares and blocks. No merge coin |
+| GPU (KawPoW) | 3335 | Quai workshares and blocks. No merge coin exists for KawPoW |
+| CPU (`--cpu-threads`) | local | Only proves the pool works. A CPU will not meet a real target |
 
-> **Hathor merge-mined to Hartii; you earn 10% of the Hathor your machines find, paid in QUAI.**
+> **Hathor merge-mined to Hartii; you earn 10% of the Hathor your machines find, paid in QUAI.** (Or mine Hathor to your own address, see `hathorPayout` below.)
 
-## The deal, in plain words (nothing hidden)
+## Quick start
 
-- Quai: no fee. The `coinbase` of the Quai template is your address.
-- Hathor: every client mines Hathor to ONE built-in Hartii address, `HS7GBbGjgXMgkqZ9Jhb8deSfNkuiv1QuQK`. Each Hathor block your machines find carries your Quai address in its public `data` field (`hm1` + the 20 address bytes). Anyone can read who found a block on-chain.
-- You earn 10% of the HTR your own blocks found, paid in QUAI by Hartii at the HTR/QUAI price at payout time. The percentage is one constant: `HATHOR_MINER_SHARE_PERCENT` in `src/constants.mjs`. The payout is a manual, owner-signed transfer: no automatic payments exist in this code.
-- Be realistic: the Hathor bonus is a tiny lottery at today's prices. A Hathor block needs about 7e20 hashes; even a rented 200 TH/s rig has roughly a 1% chance in 10 hours, and at about 0.002 USD per HTR the expected bonus is worth almost nothing. Quai is the real lane.
-- A laptop CPU earns nothing. The built-in CPU miner exists only to test the pool.
-- The Hathor lane has not been exercised on mainnet. Everything is verified against hathor-core's rules in tests and against the live templates, but no live block was submitted. The Quai submit path is also unproven on mainnet (the free-push coinbase edit is code-read, not tested by a real accepted block).
-- The client never claims payment. It reports "node accepted the submission" only.
+You need [Node.js 20 or newer](https://nodejs.org) and your Quai Cyprus-1 address (starts `0x00`, mixed upper/lower case exactly as your wallet shows it: the Quai RPC rejects an all-lowercase address, and the miner tells you the right spelling).
 
-## Install and run
-
+**Windows (PowerShell)**
 ```
-node --version          # 20 or newer
+node --version
+git clone <this repo>; cd hartii-miner
+node src/cli.mjs init
+notepad $HOME\.hartii-miner\config.json     # set quaiAddress
+node src/cli.mjs doctor
+node src/cli.mjs start --allow 192.168.1.0/24
+```
+
+**Linux and macOS**
+```
+node --version
 git clone <this repo> && cd hartii-miner
-node src/cli.mjs init   # writes ~/.hartii-miner/config.json
-# edit quaiAddress (a Quai Cyprus-1 address, 0x00...), then:
-node src/cli.mjs start
-node src/cli.mjs status # last status + Hartii Hathor address balance (read-only)
-node src/cli.mjs test   # offline self-test: pool + bundled CPU miner, nothing sent anywhere
-node --test test/*.test.mjs
+node src/cli.mjs init
+${EDITOR:-nano} ~/.hartii-miner/config.json   # set quaiAddress
+node src/cli.mjs doctor
+node src/cli.mjs start --allow 192.168.1.0/24
 ```
 
-(`npm i -g .` also gives the `hartii-miner` command.)
+Replace `192.168.1.0/24` with your own LAN range. `doctor` checks Node, your address spelling, free ports, that the Quai and Hathor nodes answer, and how fresh the template is. `node src/cli.mjs test` runs an offline self-test with the bundled CPU miner (nothing is sent anywhere). `npm i -g .` gives the `hartii-miner` command.
 
-## Connect an ASIC
+## Connect an ASIC (SHA-256)
 
-| Setting | Value |
-|---|---|
-| URL | `stratum+tcp://<this-machine-LAN-ip>:3333` (SHA-256) or `:3334` (Scrypt) |
-| Worker | `<your Quai address>.<name>` e.g. `0x00...abcd.rig1` |
-| Password | `d=<difficulty>` for a fixed difficulty, or anything (`x`) for automatic vardiff |
+Find this computer's LAN IP (`ipconfig` or `ip addr`). Then:
 
-Open the port in your firewall for your LAN only. Do not expose it to the internet. The pool pays to the address in your config; the worker address is only a label.
+**Antminer (S19, S21, ...)**: Miner Configuration, Pool 1:
+- URL `stratum+tcp://<lan-ip>:3333`
+- Worker `<your Quai address>.rig1`
+- Password `x`
+
+**Bitaxe (BM1366/1368, 0.5 to 2 TH/s)**: Settings, Pool:
+- Stratum URL `<lan-ip>`, port `3333`
+- Stratum user `<your Quai address>.bitaxe1`, password `x`
+
+Leave the password as `x` and difficulty adjusts itself (from a 0.5 TH/s Bitaxe up to 300 TH/s machines; it is capped at the chain's own workshare difficulty, so every hash that meets the network target is also a counted share). `d=<number>` as password fixes a difficulty. The worker address is only a label, payouts go to the address in your config. Version rolling is supported. Scrypt machines use port 3334 the same way.
+
+## Connect a GPU (KawPoW) rig
+
+Port 3335 speaks the same stratum dialect as go-quai's own KawPoW stratum, so kawpowminer, T-Rex, lolMiner, TeamRedMiner and similar work:
+
+```
+t-rex -a kawpow -o stratum+tcp://<lan-ip>:3335 -u <your Quai address>.gpu1 -p x
+lolMiner --algo KAWPOW --pool <lan-ip>:3335 --user <your Quai address>.gpu1
+```
+
+Be straight about what this is: **there is no merge coin for KawPoW**, a GPU earns Quai only. The pool cannot recompute the KawPoW mix hash (it would need the multi-GB DAG), so GPU share statistics are taken from what the miner claims; only a hash that meets the chain target matters, and the Quai node verifies those fully when we submit them. The local final-hash check is ported from go-quai but has not yet been checked against a real GPU share (no KawPoW workshare was available to test with). Templates for the GPU lane are fetched only while a GPU is connected.
+
+## CPU lane (off by default)
+
+`--cpu-threads 4` or `--cpu-threads auto` (every core) starts the bundled miner against your own pool. It uses a JS midstate double-SHA-256 that measured about 4-5x faster than node:crypto on this code base (the first 64 bytes of the header never change; node:crypto's per-call cost dominates for such small inputs). WebAssembly was not built: no toolchain is allowed in this repo and the JS version already beats node:crypto. Honest expectation: a CPU is a few MH/s, a real target needs tens of TH; the CPU lane will not earn anything.
+
+## What the 10% Hathor share means
+
+On a SHA-256 job the same hash also tries to solve a Hathor block. With the default `hathorPayout: "hartii"`:
+
+- Every client mines Hathor to ONE Hartii address, `HG4Frrn5xoZw93d3ZRoB6rfKnaqJoEiKz1`. A block you find carries your Quai address in its public `data` field (`hm1` + the 20 address bytes), so anyone can read who found it.
+- You earn 10% of the HTR your own blocks found, **paid in QUAI by Hartii** at the HTR/QUAI price at payout time. The payout is a manual, owner-signed transfer: no automatic payments exist in this code. The percentage is `HATHOR_MINER_SHARE_PERCENT` in `src/constants.mjs`.
+- Pooling the Hathor reward smooths the variance: a Hathor block needs about 7e20 hashes, far too rare for one small miner.
+
+With `"hathorPayout": "own"` and `"hathorAddress": "H..."` (format and checksum are validated) Hathor blocks you find pay your own Hathor address directly. There is no 10% payout from Hartii in that mode; you keep all of the reward and all of the variance. The startup banner says which mode is active. In `hartii` mode any `hathorAddress` in the config is ignored on purpose.
+
+## The no-leak guard (Hathor lane safety)
+
+The Hathor commitment sits in a free 42-byte push of the Quai coinbase. By code-reading go-quai it is invisible to Quai's checks, but **no Quai block with the commitment has ever been accepted on-chain**, so the miner proves it on your own hardware before trusting it:
+
+- A/B trial: alternate jobs carry the commitment or a plain control with the same layout. After enough accepted submits on both arms the lane is marked proven.
+- If Quai refuses a commitment submit for a structural reason (not a stale one) while control submits are accepted, the Hathor lane is switched off automatically, the whole pool keeps mining Quai-only, a loud log line and a push notification are sent, and the state survives restarts. `hartii-miner guard` shows the state and `hartii-miner guard reset` re-enables the trial. Config: `hathorGuard: "ab" | "always" | "off"`.
+- Every job that carries a commitment is also checked offline: its coinbase must parse exactly like the plain one (same seal hash, height and signature time).
+
+## Proofs and notifications
+
+Every real answer from a Quai or Hathor node is appended to `~/.hartii-miner/proofs.jsonl` (hash, status, links, whether the Hathor commitment was in it). Quai statuses are `sub` (a workshare), `valid` and `block`. `hartii-miner proofs` prints the last ones. Links go to `https://quaiscan.io/block/<hash>` and `https://explorer.hathor.network/transaction/<hash>`; a workshare hash is not indexed by quaiscan as a block, look for it in its parent block's workshare list or on your address page.
+
+Set `notify.command` (run without a shell as `command title body tag`) to get a message for every accepted Quai submit at any tier and every Hathor block. Bursts are batched (at most one message a minute); a Hathor block or a guard trip always goes out immediately.
+
+## Earnings view
+
+The status table shows, per lane, an estimate in QUAI and EUR per day from your measured hashrate and the live targets, the reward of one workshare (read from the latest block), public prices (CoinGecko, read-only, nothing about you is sent) and your measured reject rate and stale-accepted share. `hartii-miner profit` prints a longer live profitability breakdown.
+
+## What can and cannot be merge-mined on Quai SOAP
+
+Facts below come from reading the Quai docs and go-quai source; check the cited files, they are the authority.
+
+- **Parent-coin rewards are not yours.** In SOAP the parent chain rewards (BCH, LTC, DOGE, RVN) go 100% to the protocol and are burned as QUAI (quai-docs `learn/advanced-introduction/soap.mdx`). A Quai miner never earns the parent coin in addition to QUAI.
+- **A proxy to a public parent pool (ViaBTC and similar) cannot produce Quai workshares.** Quai needs a coinbase with committee-signed outputs and the Quai commitment; a parent pool's coinbase has neither (go-quai `core/types/auxpow.go`).
+- **Namecoin-style merged mining (NMC, SYS, ELA, Fractal) needs the `fabe6d6d` merged-mining slot.** Quai requires the merkle root in that slot to equal the seal hash on SHA, and a fixed two-leaf DOGE+Quai tree on Scrypt (go-quai `core/types/auxpow_coinbase_utils.go`, `headerchain_validation.go`). Adding those chains would need a go-quai change, and the same goes for Bellscoin and Pepecoin on Scrypt.
+- **What works without a fork:** Hathor on SHA-256, because it uses a free push in the coinbase that Quai does not look at (this is what the no-leak guard above double checks on real hardware). Rootstock has been described as possible only barely (about 41 bytes of room); it is not implemented here.
+
+## Lock bonus (coinbase lockup)
+
+go-quai pays a bonus when a coinbase is locked for 3, 6 or 12 months (multipliers 1.035, 1.10 and 1.25 in the first-year parameters; the current decaying figures can be lower and are not verified here). The lock byte is chosen **by the node when it builds the block body**. The public `quai_getBlockTemplate` calls the node with lock 0 hard-coded; only go-quai's built-in stratum passes a per-worker `lock=` from the password. A miner using the public RPC cannot set it, so Hartii Miner does not offer per-worker `lock=N`. To use it you need your own go-quai node started with `--node.coinbase-lockup` (and a lockup contract address), and then to point `quaiRpc` at that node. No claim of a bonus is made anywhere else in this program.
+
+## LAN pool security
+
+- Bind address: `--host 127.0.0.1` for this computer only; `0.0.0.0` (default, ASICs need it) logs a warning unless an allowlist is set. `--allow 192.168.1.0/24,10.0.0.5` lets only those addresses connect (a typo in the list stops startup instead of opening the pool).
+- Limits (config `limits`): total connections (2000), per address (64), line size (4096 bytes), messages per second (200), idle (15 min) and a 30 s deadline for authorizing. Violations drop the connection.
+- Every stratum field is validated for type, length and hex shape; worker names are restricted to `A-Za-z0-9_.-`. Input is only ever treated as data: nothing is evaluated, no files are touched on request, no remote commands exist.
+- Never forward these ports on your router. There is no authentication in stratum v1 beyond the allowlist.
+
+## Honest profitability
+
+- A laptop CPU earns nothing. The Hathor bonus is a tiny lottery at today's prices (about 7e20 hashes per block; a rented 200 TH/s rig has roughly a 1% chance in 10 hours).
+- Quai workshares are the real income and scale with your hashrate. One SHA-256 workshare needs on the order of 1e17 hashes at the time of writing (about 22 minutes at 100 TH/s, about 5 hours at 7 TH/s, and a Bitaxe at 1 TH/s waits about a day and a half); Scrypt and KawPoW workshares are far cheaper. `doctor` prints the live figure for each. A Bitaxe sees a counted workshare rarely and a rack sees them often. Income is lumpy; do not read a single day.
+- The reward per workshare, the QUAI price and the Hathor price move; every number in the status table is an estimate, never a promise. The client reports "node accepted the submission" only; it never claims a payment arrived.
+- Tests ran on a laptop, where nothing can meet a real target. The Quai and Hathor submit paths are verified against recorded real templates and the nodes' documented rules, not by an accepted mainnet block with the commitment.
 
 ## Config (`~/.hartii-miner/config.json`)
 
 ```json
 {
   "quaiAddress": "0x00...",
-  "quaiRpc": "https://rpc.quai.network/cyprus1",
-  "hathorNode": "https://node1.mainnet.hathor.network/v1a",
-  "port": 3333,
-  "scryptPort": 3334,
-  "startDifficulty": 1024,
-  "hathor": true,
-  "scrypt": true,
-  "goal": null,
-  "notify": { "command": ["node", "/path/to/notify.mjs"] }
+  "quaiRpc": ["https://rpc.quai.network/cyprus1"],
+  "hathorNode": ["https://node1.mainnet.hathor.network/v1a", "https://node2.mainnet.hathor.network/v1a"],
+  "port": 3333, "scryptPort": 3334, "kawpowPort": 3335,
+  "hathor": true, "scrypt": true, "kawpow": true,
+  "hathorPayout": "hartii",
+  "hathorGuard": "ab",
+  "allow": ["192.168.1.0/24"],
+  "cpuThreads": null,
+  "notify": { "command": "node /path/to/notify.mjs" },
+  "goal": null
 }
 ```
 
-- `goal`: stop after N network submissions accepted by the Quai or Hathor node. `null` or `--goal forever` runs until Ctrl+C.
-- `notify.command` is off by default. When set, it is run (no shell) with `title body tada` whenever a Quai submit or a Hathor block is accepted, with an explorer link in the body.
-- `--dry-run` never submits anything.
+Lists (`quaiRpc`, `hathorNode`) are tried in order with exponential backoff; a block is always submitted to the node that issued the template. `--dry-run` never submits. `--goal N` stops after N accepted network submissions. Jobs are marked clean only when the donor chain's previous hash changes; a new Quai block refreshes work without discarding it (`cleanOnQuaiRoot: true` restores the stricter old rule).
 
-## What it does under the hood
+## Under the hood
 
-- Stratum v1 server with the conventions of go-quai's own stratum (prevhash word swap, `%08x` fields, diff 1 = 2^32 hashes for SHA). Vardiff or a fixed `d=`. BIP320 version rolling. Every share is checked locally and accepted or rejected with a reason.
-- Quai: polls `quai_getBlockTemplate` with `rules: ["sha"]` (the algorithm goes inside `rules`; a top-level `powType` is ignored by the node and returns a KawPoW template). When a share's hash is below the template `target`, it submits header + coinbase to `quai_submitShaBlock` (`quai_submitScryptBlock` for Scrypt).
-- Hathor: reads `get_block_template?capabilities=mergedmining`, puts `Hath` + the Hathor base block hash into the 42-byte free push of the Quai coinbase (extranonce1 2 bytes, extranonce2 4 bytes), recomputes the merkle root, and when a share is also below the Hathor target, posts the merged-mined block to `submit_block`. Only genuine target-meeting shares are ever submitted.
-- Hathor blocks accept a free `data` field up to 100 bytes (`BLOCK_DATA_MAX_SIZE`); we use 23 bytes for the tag.
+- Stratum v1 with go-quai's conventions (prevhash word swap, `%08x` fields, diff 1 = 2^32 hashes for SHA, 2^16 for Scrypt), BIP320 version rolling, ntime window of the job time (or now) plus 30 s, 3 s stale grace after a clean job, hashrate-based vardiff (retarget after 3 shares or 20 s, at most 16x per step).
+- Quai: `quai_getBlockTemplate` with the algorithm inside `rules` (a top-level powType is ignored by the node and returns a KawPoW template), submit to `quai_submitShaBlock`, `quai_submitScryptBlock` or `quai_submitKawpowBlock`.
+- Hathor: `get_block_template?capabilities=mergedmining`, `Hath` + base block hash in the free coinbase push, the merged-mined block posted to `submit_block` when a share also meets the Hathor target.
 
 ## Payout list (for the owner)
 
-`node scripts/hathor-payouts.mjs [--csv]` is read-only. It lists merge-mined blocks paid to the Hartii address, reads each tag, and prints per Quai address: HTR found, 10% of it, the QUAI equivalent at the HTR/QUAI price read from CoinGecko (prices and time recorded in the output), and the block ids. It never signs or sends.
+`node scripts/hathor-payouts.mjs [--csv]` is read-only: it lists merge-mined blocks paid to the Hartii address, reads each tag, and prints per Quai address the HTR found, 10% of it, the QUAI equivalent and the block ids. It never signs or sends.
 
 ## Known limits
 
+- Never seen: a real Scrypt ASIC, a real KawPoW GPU, or an accepted mainnet block with the Hathor commitment.
 - The relationship between the template `target` and Quai's workshare/block tiers is not documented; we submit when the hash meets `target` and let the node classify it.
-- The Scrypt lane runs on the same logic but has never seen a real Scrypt ASIC.
-- No KawPoW lane yet.
-- Share window, hashrate and the "expected values" in the table are estimates, not promises.
 
 MIT, Hartii Labs.

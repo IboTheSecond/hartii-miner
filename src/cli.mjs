@@ -6,12 +6,13 @@ import { cpus } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { MinerApp } from './app.mjs';
-import { configPath, statusPath, proofsPath, guardPath, loadConfig, writeConfig, EXAMPLE_CONFIG, isQuaiAddress } from './config.mjs';
+import { configPath, homeDir, statusPath, proofsPath, guardPath, loadConfig, writeConfig, EXAMPLE_CONFIG, isQuaiAddress } from './config.mjs';
 import { BANNER_LINE, HARTII_HATHOR_ADDRESS, HATHOR_MINER_SHARE_PERCENT, DEFAULT_TEST_QUAI_ADDRESS, DEFAULTS } from './constants.mjs';
 import { renderTable } from './ui.mjs';
 import { htrBalance } from './hathor/balance.mjs';
 import { selftest } from './selftest.mjs';
 import { checkQuaiAddress } from './address.mjs';
+import { runDoctor, renderDoctor } from './doctor.mjs';
 import { checkHathorAddress } from './hathor/address.mjs';
 import { HathorGuard } from './guard.mjs';
 import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
@@ -23,6 +24,7 @@ const USAGE = `hartii-miner <command> [options]
   guard [reset]            show the no-leak guard state of the Hathor lane (reset re-enables a tripped lane)
   proofs                   print the last real network finds from proofs.jsonl
   profit [--sha 100 ...]   live profitability & stale-loss breakdown (SHA, Scrypt, KawPoW, Hathor, RSK, Lockup)
+  doctor                   check Node, your address, ports, Quai/Hathor nodes and template freshness
   test                     offline self-test with the bundled CPU miner
 options for start:
   --config <file>          config path (default ~/.hartii-miner/config.json)
@@ -80,7 +82,7 @@ async function start() {
   const own = cfg.hathorPayout === 'own';
   const hathorLines = !cfg.hathor ? 'Hathor lane is OFF (Quai only).' : own ? `Hathor payout mode: OWN. Hathor blocks you find pay ${cfg.hathorAddress} directly (your own address; no ${HATHOR_MINER_SHARE_PERCENT}% payout from Hartii, you keep variance).` : `${BANNER_LINE}\n  Hathor payout mode: HARTII (pooled). Address (Hartii, public): ${HARTII_HATHOR_ADDRESS}; blocks carry your Quai address as the on-chain tag so Hartii can pay your ${HATHOR_MINER_SHARE_PERCENT}%.`;
   console.log(`Hartii Miner 0.3.0 (MIT, open source, no pool fee)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${hathorLines}`);
-  cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath();
+  cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath(); cfg.prices ??= true;
   const app = new MinerApp(cfg);
   await app.start();
   let cpu = null, cpuStop = false;
@@ -140,6 +142,14 @@ switch (cmd) {
       shaTHs: Number(args.sha || 100), scryptGHs: Number(args.scrypt || 10), kawpowMHs: Number(args.kawpow || 100),
     });
     console.log(args.json ? JSON.stringify(p, null, 1) : renderProfitTable(p)); break;
+  }
+  case 'doctor': {
+    const cfg = { ...DEFAULTS, ...loadConfig(args.config || configPath()), hathorAddress: HARTII_HATHOR_ADDRESS };
+    if (args.quai) cfg.quaiAddress = args.quai;
+    if (args.host) cfg.host = args.host;
+    if (!cfg.quaiAddress) { console.error('No Quai address: run init and edit the config, or pass --quai 0x...'); process.exit(2); }
+    const r = await runDoctor(cfg, { homeDir: homeDir() });
+    console.log(args.json ? JSON.stringify(r, null, 1) : renderDoctor(r)); process.exitCode = r.ok ? 0 : 1; break;
   }
   case 'test': { const r = await selftest(); process.exit(r.ok ? 0 : 1); break; }
   default: console.log(USAGE); process.exit(cmd ? 2 : 0);
