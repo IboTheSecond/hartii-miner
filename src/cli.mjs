@@ -13,7 +13,7 @@ import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
 
 const USAGE = `hartii-miner <command> [options]
   init                     write ~/.hartii-miner/config.json (edit quaiAddress!)
-  start [options]          run the local pool (SHA-256 :3333, Scrypt :3334)
+  start [options]          run the local pool (SHA-256 :3333, Scrypt :3334, KawPoW GPU :3335)
   status                   show the last status of a running miner + Hartii Hathor address balance
   guard [reset]            show the no-leak guard state of the Hathor lane (reset re-enables a tripped lane)
   proofs                   print the last real network finds from proofs.jsonl
@@ -23,9 +23,9 @@ options for start:
   --config <file>          config path (default ~/.hartii-miner/config.json)
   --quai <0x address>      your Quai payout address
   --ws <wss://...>         optional Quai WebSocket URL for instant newHeads template refresh
-  --port <n> --scrypt-port <n> --host <ip>
+  --port <n> --scrypt-port <n> --kawpow-port <n> --host <ip>
   --goal <n|forever>       stop after n network submissions accepted by Quai/Hathor nodes (default forever)
-  --no-hathor  --no-scrypt  --dry-run (never submit)  --plain (no screen redraw)`;
+  --no-hathor  --no-scrypt  --no-kawpow  --dry-run (never submit)  --plain (no screen redraw)`;
 
 function parseArgs(argv) {
   const a = { _: [] };
@@ -33,7 +33,7 @@ function parseArgs(argv) {
     const t = argv[i];
     if (!t.startsWith('--')) { a._.push(t); continue; }
     const k = t.slice(2);
-    if (['no-hathor', 'no-scrypt', 'dry-run', 'plain', 'json'].includes(k)) a[k] = true; else a[k] = argv[++i];
+    if (['no-hathor', 'no-scrypt', 'no-kawpow', 'dry-run', 'plain', 'json'].includes(k)) a[k] = true; else a[k] = argv[++i];
   }
   return a;
 }
@@ -47,6 +47,8 @@ async function start() {
   if (args.quai) cfg.quaiAddress = args.quai;
   if (args.port) cfg.port = Number(args.port);
   if (args['scrypt-port']) cfg.scryptPort = Number(args['scrypt-port']);
+  if (args['kawpow-port']) cfg.kawpowPort = Number(args['kawpow-port']);
+  if (args['no-kawpow']) cfg.kawpow = false;
   if (args.host) cfg.host = args.host;
   if (args.ws) cfg.quaiWs = args.ws;
   if (args['no-hathor']) cfg.hathor = false;
@@ -57,6 +59,7 @@ async function start() {
   if (!isQuaiAddress(cfg.quaiAddress)) { console.error(`${cfg.quaiAddress} is not a Quai Cyprus-1 address (expected 0x00 followed by a byte below 0x80, 20 bytes).`); process.exit(2); }
   if (cfg.hathor !== false) cfg.hathor = true;
   if (cfg.scrypt !== false) cfg.scrypt = true;
+  if (cfg.kawpow !== false) cfg.kawpow = true;
 
   console.log(`Hartii Miner 0.2.0 (MIT, open source, no pool fee)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${cfg.hathor ? BANNER_LINE : 'Hathor lane is OFF (Quai only).'}\n  Hathor payout address (Hartii, public): ${HARTII_HATHOR_ADDRESS}; blocks carry your Quai address as the on-chain tag so Hartii can pay your ${HATHOR_MINER_SHARE_PERCENT}%.`);
   cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath();

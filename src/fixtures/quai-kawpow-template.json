@@ -1,0 +1,25 @@
+{
+ "captured": "2026-12-14 read-only quai_getBlockTemplate rules=[kawpow] on rpc.quai.network/cyprus1, coinbase = public Hartii test address",
+ "result": {
+  "bits": "1b0aeb06",
+  "coinb1": "02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff6103a43b472cfabe6d6dc136dccfb294da4a82d464608e56570640f34c1cae8ff3c690fe303d545f234f01000000000000002a",
+  "coinb2": "00000000000000000000000000000000000000000000000000000000000004741a206bffffffff0100a2941a1d0000001976a91485937cec8c40cc6750a84dd8db8a6c0912fb485288ac00000000",
+  "coinbaseAuxExtraBytesLength": 30,
+  "curtime": 1797266036,
+  "extranonce1Length": 4,
+  "extranonce2Length": 8,
+  "height": 4668324,
+  "merklebranch": [],
+  "merkleroot": "69a8448aa646026c6a9ff9dbdb4850b9517dc42e78a6009b18a11b7b6abbdd32",
+  "mintime": 1797266036,
+  "noncerange": "00000000ffffffff",
+  "previousblockhash": "0000000000058ba84d7c655e93986b58f81567fbdfa9f223854bdc0975102832",
+  "quaidifficulty": 750000000000,
+  "quaiheight": 11620700,
+  "quairoot": "3b7d82b1e811",
+  "sigoplimit": 80000,
+  "sizelimit": 1000000,
+  "target": "0000000001774c00000000000000000000000000000000000000000000000000",
+  "version": 805306368
+ }
+}

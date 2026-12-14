@@ -13,15 +13,15 @@ const pad = (s, n) => String(s).padEnd(n).slice(0, n);
 export function renderTable(s, { balance } = {}) {
   const now = s.at, L = s.lanes, out = [];
   out.push(`Hartii Miner  uptime ${s.uptimeSec}s   Quai payout ${s.quaiAddress}`);
-  out.push(`SHA-256 stratum :${s.ports.sha}   Scrypt stratum ${s.ports.scrypt ? ':' + s.ports.scrypt : 'off'}   goal: ${s.goal ? `${s.networkAccepted}/${s.goal} accepted network submissions` : 'forever'}`);
+  out.push(`SHA-256 stratum :${s.ports.sha}   Scrypt stratum ${s.ports.scrypt ? ':' + s.ports.scrypt : 'off'}   KawPoW (GPU) ${s.ports.kawpow ? ':' + s.ports.kawpow : 'off'}   goal: ${s.goal ? `${s.networkAccepted}/${s.goal} accepted network submissions` : 'forever'}`);
   out.push('');
   out.push(`${pad('WORKER', 16)}${pad('ALGO', 9)}${pad('HASHRATE', 12)}${pad('DIFF', 10)}${pad('ACCEPTED', 10)}${pad('REJECTED', 10)}LAST SHARE`);
   if (!s.workers.length) out.push('(no workers connected yet: point an ASIC at this machine, see README)');
   for (const w of s.workers) out.push(`${pad(w.worker, 16)}${pad(w.algo, 9)}${pad(fmtHash(w.hashrate), 12)}${pad(+w.diff.toFixed(3), 10)}${pad(w.accepted, 10)}${pad(w.rejected, 10)}${ago(w.lastShare, now)}`);
-  out.push(`${pad('TOTAL', 16)}${pad('', 9)}${pad(fmtHash(s.shaHashrate + s.scryptHashrate), 12)}${pad('', 10)}${pad(s.shares.accepted, 10)}${pad(s.shares.rejected, 10)}`);
+  out.push(`${pad('TOTAL', 16)}${pad('', 9)}${pad(fmtHash(s.shaHashrate + s.scryptHashrate + (s.kawpowHashrate || 0)), 12)}${pad('', 10)}${pad(s.shares.accepted, 10)}${pad(s.shares.rejected, 10)}`);
   out.push('');
   const lane = (name, l, extra = '') => out.push(`${pad(name, 14)}height ${pad(l.height ?? '-', 9)}template ${pad(ago(l.lastTemplateAt, now), 10)}target hits ${pad(l.hits, 4)}submitted ${pad(l.submitted, 4)}accepted ${pad(l.accepted, 4)}rejected ${pad(l.rejected, 4)}${extra}`);
-  lane('Quai SHA', L.quai); if (s.ports.scrypt) lane('Quai Scrypt', L.quaiScrypt);
+  lane('Quai SHA', L.quai); if (s.ports.scrypt) lane('Quai Scrypt', L.quaiScrypt); if (s.ports.kawpow) lane('Quai KawPoW', L.quaiKawpow, '(Quai only: no merge coin exists for KawPoW)');
   lane('Hathor', L.hathor, s.hathorJob && !s.hathorJob.active && s.hathorJob.skip ? `(off this job: ${s.hathorJob.skip})` : '');
   out.push(`last Quai:   ${L.quai.last}`); out.push(`last Hathor: ${L.hathor.last}`);
   out.push('');

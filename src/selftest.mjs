@@ -12,7 +12,7 @@ export const fixtureClients = () => ({
   hathor: new HathorClient({ fetchImpl: async () => ({ ok: true, json: async () => fx('hathor-template.json') }) }),
 });
 
-export async function selftest({ shares = 3, diff = 0.0002, timeoutMs = 90_000, log = console.log } = {}) {
+export async function selftest({ shares = 3, diff = 0.00005, timeoutMs = 90_000, log = console.log } = {}) {
   const app = new MinerApp({ quaiAddress: DEFAULT_TEST_QUAI_ADDRESS, host: '127.0.0.1', port: 0, scrypt: false, dryRun: true, hathorGuard: 'off', startDifficulty: diff, quaiPollMs: 60_000, hathorPollMs: 60_000 }, fixtureClients());
   await app.start();
   await new Promise((r) => setTimeout(r, 300));

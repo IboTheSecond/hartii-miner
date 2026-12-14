@@ -12,6 +12,8 @@ import { StratumServer } from './pool/server.mjs';
 import { HathorGuard } from './guard.mjs';
 import { ProofLog, QUAI_STATUS, quaiLinks, hathorLink } from './proofs.mjs';
 import { Notifier } from './notify.mjs';
+import { KawServer } from './kawpow/server.mjs';
+import { buildKawJob, kawBlockHex } from './kawpow/jobs.mjs';
 
 const lane = () => ({ templates: 0, lastTemplateAt: 0, height: null, hits: 0, submitted: 0, accepted: 0, rejected: 0, errors: 0, last: 'nothing submitted yet', target: null });
 
@@ -29,13 +31,19 @@ export class MinerApp extends EventEmitter {
     this.hathorClient = hathor || new HathorClient({ node: this.cfg.hathorNode });
     this.sha = new StratumServer({ algo: 'sha256', host: this.cfg.host, port: this.cfg.port, en1Size: this.cfg.hathor ? 2 : 4, startDifficulty: this.cfg.startDifficulty, staleGraceMs: this.cfg.staleGraceMs });
     this.scrypt = this.cfg.scrypt ? new StratumServer({ algo: 'scrypt', host: this.cfg.host, port: this.cfg.scryptPort, en1Size: 4, startDifficulty: Math.max(0.001, this.cfg.startDifficulty / 65536) }) : null;
-    this.lanes = { quai: lane(), quaiScrypt: lane(), hathor: lane() };
-    this.tpl = { sha: null, scrypt: null, hathor: null }; this.jobSeq = 0; this.logs = []; this.timers = []; this.stopped = false; this.started = Date.now();
+    this.kaw = this.cfg.kawpow ? new KawServer({ host: this.cfg.host, port: this.cfg.port === 0 ? 0 : this.cfg.kawpowPort, startDifficulty: this.cfg.kawpowStartDifficulty, staleGraceMs: this.cfg.staleGraceMs }) : null;
+    this.lanes = { quai: lane(), quaiScrypt: lane(), quaiKawpow: lane(), hathor: lane() };
+    this.tpl = { sha: null, scrypt: null, kawpow: null, hathor: null }; this.jobSeq = 0; this.logs = []; this.timers = []; this.stopped = false; this.started = Date.now();
     this.hathorKey = ''; this.hathorAt = 0;
     this.proofs = new ProofLog(this.cfg.proofsFile ?? null);
     this.notifier = new Notifier({ command: this.cfg.notify?.command ?? null, minGapMs: this.cfg.notifyMinGapMs ?? 60_000 });
     this.guard = new HathorGuard({ file: this.cfg.guardFile ?? null, mode: this.cfg.hathorGuard ?? 'ab', proveAfter: this.cfg.guardProveAfter ?? 3, onEvent: (e) => this.#guardEvent(e) });
-    this.wsTrigger = null;
+    this.wsTrigger = null; this.pollKaw = null;
+    if (this.kaw) {
+      this.kaw.on('candidate', (c) => this.#quaiSubmit(c, 'kawpow', kawBlockHex(c.job, c.nonce, c.mix)).then(() => this.#checkGoal()));
+      this.kaw.on('log', (m) => this.log(m));
+      this.kaw.on('authorize', (s) => { this.log(`GPU worker connected: ${s.worker} (${s.remote}) on kawpow`); this.pollKaw?.(); });
+    }
     for (const [srv, name] of [[this.sha, 'sha'], [this.scrypt, 'scrypt']]) {
       if (!srv) continue;
       srv.on('candidate', (c) => this.#candidate(c, name === 'sha' ? 'sha' : 'scrypt'));
@@ -47,19 +55,21 @@ export class MinerApp extends EventEmitter {
   log(m) { const line = `${new Date().toISOString().slice(11, 19)} ${m}`; this.logs.push(line); if (this.logs.length > 12) this.logs.shift(); this.emit('log', line); }
 
   async start() {
-    await this.sha.listen(); if (this.scrypt) await this.scrypt.listen();
-    this.log(`stratum SHA-256 on ${this.cfg.host}:${this.sha.port}${this.scrypt ? `, Scrypt on :${this.scrypt.port}` : ''}`);
+    await this.sha.listen(); if (this.scrypt) await this.scrypt.listen(); if (this.kaw) await this.kaw.listen();
+    this.log(`stratum SHA-256 on ${this.cfg.host}:${this.sha.port}${this.scrypt ? `, Scrypt on :${this.scrypt.port}` : ''}${this.kaw ? `, KawPoW (GPU, Quai only, no merge coin) on :${this.kaw.port}` : ''}`);
     const loop = (fn, ms) => { let busy = false; const run = async () => { if (busy || this.stopped) return; busy = true; try { await fn(); } catch (e) { this.log(`poll error: ${e.message}`); } busy = false; }; run(); this.timers.push(setInterval(run, ms)); return run; };
     const pollSha = loop(() => this.#pollQuai('sha'), this.cfg.quaiPollMs);
     const pollScrypt = this.scrypt ? loop(() => this.#pollQuai('scrypt'), this.cfg.quaiPollMs) : null;
     if (this.cfg.hathor) loop(() => this.#pollHathor(), this.cfg.hathorPollMs);
+    // KawPoW templates are fetched only while a GPU miner is connected (no idle load on the public RPC)
+    if (this.kaw) this.pollKaw = loop(() => (this.kaw.sessions.size ? this.#pollKaw() : Promise.resolve()), this.cfg.quaiPollMs);
     if (this.cfg.quaiWs) {
       this.wsTrigger = new QuaiWsTrigger({ url: this.cfg.quaiWs, onHead: () => { pollSha(); pollScrypt?.(); }, onLog: (m) => this.log(m) });
       this.wsTrigger.start();
     }
   }
 
-  async stop() { this.stopped = true; this.wsTrigger?.stop(); this.notifier.close(); this.timers.forEach(clearInterval); await this.sha.close(); if (this.scrypt) await this.scrypt.close(); this.emit('stopped'); }
+  async stop() { this.stopped = true; this.wsTrigger?.stop(); this.notifier.close(); this.timers.forEach(clearInterval); await this.sha.close(); if (this.scrypt) await this.scrypt.close(); if (this.kaw) await this.kaw.close(); this.emit('stopped'); }
 
   async #pollQuai(kind) {
     const l = kind === 'sha' ? this.lanes.quai : this.lanes.quaiScrypt;
@@ -68,8 +78,21 @@ export class MinerApp extends EventEmitter {
     l.templates++; l.lastTemplateAt = Date.now(); l.height = t.height; l.target = t.target;
     const old = this.tpl[kind]; this.tpl[kind] = t;
     if (old && old.quairoot === t.quairoot && old.previousblockhash === t.previousblockhash && old.coinb1 === t.coinb1) return;
-    const clean = !old || old.previousblockhash !== t.previousblockhash || old.quairoot !== t.quairoot;
+    // Owner rule: clean jobs only when the donor prevhash changes. A new Quai block alone refreshes non-clean (go-quai keeps work for
+    // WorkSharesInclusionDepth = 3 blocks, params/protocol_params.go), so the miner keeps its partial work. cleanOnQuaiRoot: true restores the old behaviour.
+    const clean = !old || old.previousblockhash !== t.previousblockhash || (!!this.cfg.cleanOnQuaiRoot && old.quairoot !== t.quairoot);
     this.#publish(kind, clean);
+  }
+
+  async #pollKaw() {
+    const l = this.lanes.quaiKawpow; let t;
+    try { t = await this.quai.getTemplate('kawpow', this.cfg.quaiAddress); } catch (e) { l.errors++; throw e; }
+    l.templates++; l.lastTemplateAt = Date.now(); l.height = t.height; l.target = t.target;
+    const old = this.tpl.kawpow; this.tpl.kawpow = t;
+    if (old && old.quairoot === t.quairoot && old.previousblockhash === t.previousblockhash && old.coinb1 === t.coinb1) return;
+    const clean = !old || old.previousblockhash !== t.previousblockhash || (!!this.cfg.cleanOnQuaiRoot && old.quairoot !== t.quairoot);
+    let job; try { job = buildKawJob({ id: (++this.jobSeq).toString(16).padStart(8, '0'), quai: t }); } catch (e) { l.errors++; this.log(`KawPoW: ${e.message}`); return; }
+    job.quaiEndpoint = t.endpoint ?? null; this.kaw.setJob(job, clean);
   }
 
   async #pollHathor() {
@@ -114,18 +137,18 @@ export class MinerApp extends EventEmitter {
   #candidate(c, kind) {
     const { job } = c;
     const work = [];
-    if (c.quaiHit) work.push(this.#quaiSubmit(c, kind));
+    if (c.quaiHit) work.push(this.#quaiSubmit(c, kind, QuaiClient.blockHex(c.header, c.coinbase)));
     if (c.hathorHit && job.hathor) work.push(this.#hathorSubmit(c));
     return Promise.allSettled(work).then(() => this.#checkGoal());
   }
 
-  async #quaiSubmit({ job, header, coinbase, session }, kind) {
-    const key = kind === 'sha' ? 'quai' : 'quaiScrypt'; const l = this.lanes[key]; l.hits++;
+  async #quaiSubmit({ job, session }, kind, hex) {
+    const key = { sha: 'quai', scrypt: 'quaiScrypt', kawpow: 'quaiKawpow' }[kind]; const l = this.lanes[key]; l.hits++;
     if (this.cfg.dryRun) { l.last = `dry run: share met the Quai target (height ${job.height}), not submitted`; this.log(`Quai ${kind} target hit -> ${l.last}`); return; }
-    const commit = !!job.hathorActive;
+    const commit = kind === 'sha' && !!job.hathorActive;
     l.submitted++;
     try {
-      const res = await this.quai.submit(kind, QuaiClient.blockHex(header, coinbase), job.quaiEndpoint);
+      const res = await this.quai.submit(kind, hex, job.quaiEndpoint);
       l.accepted++;
       const status = res?.status == null ? null : Number(res.status);
       const sname = QUAI_STATUS[status] ?? 'unknown';
@@ -133,10 +156,10 @@ export class MinerApp extends EventEmitter {
       const links = quaiLinks({ hash: res?.hash, address: this.cfg.quaiAddress });
       this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: res?.hash ?? null, number: res?.number ?? null, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, address: this.cfg.quaiAddress, links });
       this.notifier.push({ title: `Quai ${kind} ${status === 2 ? 'BLOCK' : 'workshare'} accepted`, body: `height ${job.quaiHeight ?? job.height} status ${sname} (node accepted; payment not confirmed)\n${links.join('\n')}`, tag: status === 2 ? 'tada,tada' : 'tada' });
-      this.guard.record({ commit, accepted: true });
+      if (kind === 'sha') this.guard.record({ commit, accepted: true });
     } catch (e) {
       l.rejected++; l.last = `node rejected: ${e.message}`;
-      const r = this.guard.record({ commit, accepted: false, error: e.message });
+      const r = kind === 'sha' ? this.guard.record({ commit, accepted: false, error: e.message }) : { class: null };
       this.proofs.append({ kind: 'quai-rejected', lane: kind, outcome: 'rejected', error: String(e.message).slice(0, 300), reasonClass: r.class, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null });
     }
     this.log(`Quai ${kind} target hit -> ${l.last}`);
@@ -165,12 +188,13 @@ export class MinerApp extends EventEmitter {
   /** Snapshot for the console table and the status file. */
   snapshot(now = Date.now()) {
     const workers = [];
-    for (const [srv, algo] of [[this.sha, 'SHA-256'], [this.scrypt, 'Scrypt']]) {
+    for (const [srv, algo] of [[this.sha, 'SHA-256'], [this.scrypt, 'Scrypt'], [this.kaw, 'KawPoW']]) {
       if (!srv) continue;
       for (const s of srv.sessions.values()) if (s.authorized) workers.push({ algo, worker: s.worker, remote: s.remote, diff: s.diff, hashrate: srv.hashrate(s, now), accepted: s.accepted, rejected: s.rejected, lastShare: s.lastShare });
     }
     const shaRate = workers.filter((w) => w.algo === 'SHA-256').reduce((a, w) => a + w.hashrate, 0);
     const scRate = workers.filter((w) => w.algo === 'Scrypt').reduce((a, w) => a + w.hashrate, 0);
+    const kawRate = workers.filter((w) => w.algo === 'KawPoW').reduce((a, w) => a + w.hashrate, 0);
     const day = 86400;
     const ht = this.tpl.hathor, quaiT = this.lanes.quai.target;
     const est = {
@@ -179,8 +203,8 @@ export class MinerApp extends EventEmitter {
       quaiTargetHitsPerDay: quaiT ? shaRate * day * Number(BigInt('0x' + quaiT) * 1_000_000n / (1n << 256n)) / 1e6 : null,
     };
     return { at: now, uptimeSec: Math.round((now - this.started) / 1000), quaiAddress: this.cfg.quaiAddress, hathorAddress: this.cfg.hathor ? this.cfg.hathorAddress : null,
-      ports: { sha: this.sha.port, scrypt: this.scrypt?.port ?? null }, workers, shaHashrate: shaRate, scryptHashrate: scRate,
-      shares: { accepted: this.sha.totals.accepted + (this.scrypt?.totals.accepted ?? 0), rejected: this.sha.totals.rejected + (this.scrypt?.totals.rejected ?? 0), reasons: { ...this.sha.totals.reasons } },
+      ports: { sha: this.sha.port, scrypt: this.scrypt?.port ?? null, kawpow: this.kaw?.port ?? null }, workers, shaHashrate: shaRate, scryptHashrate: scRate, kawpowHashrate: kawRate,
+      shares: { accepted: this.sha.totals.accepted + (this.scrypt?.totals.accepted ?? 0) + (this.kaw?.totals.accepted ?? 0), rejected: this.sha.totals.rejected + (this.scrypt?.totals.rejected ?? 0) + (this.kaw?.totals.rejected ?? 0), staleAccepted: this.sha.totals.staleAccepted + (this.scrypt?.totals.staleAccepted ?? 0) + (this.kaw?.totals.staleAccepted ?? 0), reasons: { ...this.sha.totals.reasons } },
       lanes: this.lanes, hathorJob: this.sha.current ? { active: this.sha.current.hathorActive, skip: this.sha.current.hathorSkipReason } : null, est, guard: this.guard.toJSON(), goal: this.cfg.goal, networkAccepted: this.accepted(), logs: this.logs.slice(-6) };
   }
 }

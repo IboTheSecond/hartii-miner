@@ -1,0 +1,125 @@
+// KawPoW stratum server for GPU miners (kawpowminer, T-Rex, TeamRedMiner, lolMiner, ...). Wire format follows go-quai stratum/server.go:
+//   mining.subscribe -> [null, "<1 byte hex>"]   mining.authorize [user, pass]   mining.set_target [targetHex]
+//   mining.notify [job_id, header_hash, seed_hash, target, clean, height, bits]
+//   mining.submit [worker, job_id, nonce, header_hash, mix_hash]   (nonce 0x + 16 hex, mix 32 bytes hex)
+// We cannot recompute the mix (that needs the ~3 GB DAG), so shares are accounted from the claimed mix and only chain-target hits
+// are authoritative: those go to the node, which verifies the whole PoW on quai_submitKawpowBlock.
+import net from 'node:net';
+import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { finalDigest, digestToBig, diffToTargetHex, targetToDiff, KAWPOW_DIFF1 } from './kawpow.mjs';
+import { kawNotifyParams } from './jobs.mjs';
+import { nextDifficulty } from '../pool/vardiff.mjs';
+import { parseUser, parsePassword } from '../pool/server.mjs';
+
+const HEX = (v, n) => typeof v === 'string' && new RegExp(`^(0x)?[0-9a-fA-F]{${n}}$`).test(v);
+const strip = (v) => v.replace(/^0x/i, '');
+
+export class KawServer extends EventEmitter {
+  constructor({ host = '0.0.0.0', port = 3335, startDifficulty = 0.05, minDifficulty = 0.001, maxDifficulty = 2 ** 32, vardiffTargetPerMin = 15, vardiffRetargetMs = 30_000, maxJobs = 16, staleGraceMs = 4000, now = () => Date.now() } = {}) {
+    super();
+    Object.assign(this, { host, port, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, staleGraceMs, now });
+    this.sessions = new Map(); this.jobs = new Map(); this.current = null; this.nextSid = 1; this.server = null;
+    this.totals = { accepted: 0, rejected: 0, staleAccepted: 0, reasons: {}, started: Date.now() };
+  }
+  listen() { return new Promise((res, rej) => { this.server = net.createServer((s) => this.#onConn(s)); this.server.once('error', rej); this.server.listen(this.port, this.host, () => { this.port = this.server.address().port; res(this.port); }); }); }
+  close() { for (const s of this.sessions.values()) s.sock.destroy(); return new Promise((r) => (this.server ? this.server.close(() => r()) : r())); }
+  get hashesPerDiff() { return 2 ** 32; }
+
+  /** Highest share difficulty that is still no harder than the chain workshare target. */
+  diffCap() { return this.current ? Math.min(this.maxDifficulty, Math.max(this.minDifficulty, targetToDiff(this.current.quaiTarget))) : this.maxDifficulty; }
+
+  setJob(job, clean) {
+    const t = this.now();
+    if (clean) for (const [id, j] of this.jobs) if (id !== job.id) j.expiresAt ??= t + this.staleGraceMs;
+    this.jobs.set(job.id, job);
+    while (this.jobs.size > this.maxJobs) this.jobs.delete(this.jobs.keys().next().value);
+    this.current = job;
+    for (const s of this.sessions.values()) if (s.authorized) this.#sendJob(s, clean);
+  }
+
+  #onConn(sock) {
+    const sid = this.nextSid++;
+    const s = { sid, sock, en1: randomBytes(1).toString('hex'), subscribed: false, authorized: false, user: '', address: '', worker: '', fixedDiff: null, diff: this.startDifficulty, prevDiff: null, sentTarget: null,
+      accepted: 0, rejected: 0, lastShare: 0, vdStart: this.now(), vdCredit: 0, vdShares: 0, window: [], remote: sock.remoteAddress };
+    this.sessions.set(sid, s); sock.setEncoding('utf8'); sock.setNoDelay(true);
+    let buf = '';
+    sock.on('data', (d) => {
+      buf += d; if (buf.length > 16384) return sock.destroy();
+      let i; while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue;
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        if (m && typeof m === 'object') { try { this.#handle(s, m); } catch (e) { this.emit('log', `kawpow worker ${s.worker || sid}: ${e.message}`); } }
+      }
+    });
+    sock.on('error', () => {}); sock.on('close', () => { this.sessions.delete(sid); this.emit('disconnect', s); });
+    this.emit('connect', s);
+  }
+  #send(s, o) { if (!s.sock.destroyed) s.sock.write(JSON.stringify(o) + '\n'); }
+  #reply(s, id, result, error = null) { this.#send(s, { id, result, error }); }
+
+  #handle(s, m) {
+    switch (m.method) {
+      case 'mining.subscribe': s.subscribed = true; return this.#reply(s, m.id, [null, s.en1]);
+      case 'mining.extranonce.subscribe': return this.#reply(s, m.id, true);
+      case 'mining.authorize': {
+        const { address, worker } = parseUser(m.params?.[0]); s.user = String(m.params?.[0] ?? ''); s.address = address; s.worker = worker.slice(0, 64);
+        const d = parsePassword(m.params?.[1]); if (d) { s.fixedDiff = d; s.diff = d; }
+        s.authorized = true; this.#reply(s, m.id, true); this.emit('authorize', s);
+        if (this.current) this.#sendJob(s, true); return;
+      }
+      case 'mining.suggest_difficulty': { const d = Number(m.params?.[0]); if (!s.fixedDiff && Number.isFinite(d) && d > 0) s.diff = Math.min(this.maxDifficulty, Math.max(this.minDifficulty, d)); return this.#reply(s, m.id, true); }
+      case 'eth_submitHashrate': return this.#reply(s, m.id, true);
+      case 'mining.submit': return this.#submit(s, m);
+      default: if (m.id != null) this.#reply(s, m.id, null, [20, `Unknown method ${String(m.method).slice(0, 40)}`]);
+    }
+  }
+
+  #sendTarget(s) {
+    const hex = diffToTargetHex(s.diff);
+    if (s.sentTarget !== hex) { if (s.sentTarget) s.prevDiff = s.sentDiff; s.sentTarget = hex; s.sentDiff = s.diff; this.#send(s, { id: null, method: 'mining.set_target', params: [hex] }); }
+    return hex;
+  }
+  #sendJob(s, clean) { const job = this.current; if (!job) return; const target = this.#sendTarget(s); this.#send(s, { id: null, method: 'mining.notify', params: kawNotifyParams(job, target, clean) }); }
+
+  #reject(s, id, code, text) {
+    s.rejected++; this.totals.rejected++; this.totals.reasons[text] = (this.totals.reasons[text] || 0) + 1;
+    this.#reply(s, id, false, [code, text, null]); this.emit('share', { session: s, accepted: false, reason: text });
+  }
+
+  #submit(s, m) {
+    if (!s.authorized) return this.#reply(s, m.id, false, [24, 'Unauthorized worker', null]);
+    const [, jobId, nonceHex, , mixHex] = m.params || [];
+    const job = this.jobs.get(jobId);
+    if (!job || (job.expiresAt && this.now() > job.expiresAt)) return this.#reject(s, m.id, 21, 'Job not found (stale)');
+    if (typeof nonceHex !== 'string' || !/^(0x)?[0-9a-fA-F]{1,16}$/.test(nonceHex) || !HEX(mixHex, 64)) return this.#reject(s, m.id, 20, 'malformed submit');
+    let n = strip(nonceHex);
+    if (n.length < 16) n = (n.length === 16 - s.en1.length ? s.en1 + n : n.padStart(16, '0')); // miners that submit only the part after the extranonce
+    const nonce = BigInt('0x' + n), mix = Buffer.from(strip(mixHex), 'hex');
+    const key = `${n}:${strip(mixHex)}`; if (job.seen.has(key)) return this.#reject(s, m.id, 22, 'Duplicate share'); job.seen.add(key);
+    const digest = finalDigest(job.headerHash, nonce, mix), value = digestToBig(digest);
+    const chainHit = value <= job.quaiTarget;
+    if (chainHit) this.emit('candidate', { session: s, job, nonce, mix, value });
+    const cur = (KAWPOW_DIFF1 << 20n) / BigInt(Math.max(1, Math.round(s.diff * 2 ** 20))), prev = s.prevDiff ? (KAWPOW_DIFF1 << 20n) / BigInt(Math.max(1, Math.round(s.prevDiff * 2 ** 20))) : 0n;
+    if (!chainHit && value > cur && value > prev) return this.#reject(s, m.id, 23, 'Low difficulty share');
+    const credited = value <= cur ? s.diff : (value <= prev ? s.prevDiff : s.diff);
+    s.accepted++; this.totals.accepted++; if (job.expiresAt) this.totals.staleAccepted++; s.lastShare = this.now();
+    s.window.push([s.lastShare, credited]); if (s.window.length > 400) s.window.shift(); s.vdCredit += credited; s.vdShares++;
+    this.#reply(s, m.id, true); this.emit('share', { session: s, accepted: true, diff: credited });
+    this.vardiff(s);
+  }
+
+  vardiff(s) {
+    if (s.fixedDiff) return;
+    const el = this.now() - s.vdStart;
+    if (s.vdShares < 3 && el < this.vardiffRetargetMs) return;
+    const nd = nextDifficulty({ diff: s.diff, credited: s.vdCredit, elapsedMs: el, targetPerMin: this.vardiffTargetPerMin, min: this.minDifficulty, max: this.maxDifficulty, cap: this.diffCap() });
+    s.vdStart = this.now(); s.vdShares = 0; s.vdCredit = 0;
+    if (nd) { s.diff = nd; this.#sendTarget(s); this.emit('log', `kawpow vardiff ${s.worker}: ${+nd.toPrecision(4)}`); }
+  }
+
+  hashrate(s, now = this.now()) {
+    const w = s.window.filter(([t]) => now - t < 300_000); if (w.length < 2) return 0;
+    return w.reduce((a, [, d]) => a + d * this.hashesPerDiff, 0) / (Math.max(30_000, now - w[0][0]) / 1000);
+  }
+}

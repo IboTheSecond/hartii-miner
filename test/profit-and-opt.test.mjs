@@ -16,7 +16,7 @@ test('production Hathor address is set to the verified mainnet P2PKH wallet', ()
   assert.match(HARTII_HATHOR_ADDRESS, /^H[1-9A-HJ-NP-Za-km-z]{33}$/);
 });
 
-test('quairoot change triggers clean=true (flushing stale ASIC Quai work) while Hathor-only refresh stays clean=false', async () => {
+test('with cleanOnQuaiRoot (opt-in) a quairoot change triggers clean=true (flushing stale ASIC Quai work) while Hathor-only refresh stays clean=false', async () => {
   const sha = fx('quai-sha-template.json').result;
   let rootSeq = 0;
   const quai = new QuaiClient({
@@ -27,7 +27,7 @@ test('quairoot change triggers clean=true (flushing stale ASIC Quai work) while 
   const hathor = new HathorClient({
     fetchImpl: async () => ({ ok: true, json: async () => ({ ...structuredClone(hraw), parents: [hSeq.toString(16).padStart(64, '0'), hraw.parents[1]] }) }),
   });
-  const app = new MinerApp({ quaiAddress: ADDR, host: '127.0.0.1', port: 0, scrypt: false, quaiPollMs: 60_000, hathorPollMs: 60_000, hathorGuard: 'off' }, { quai, hathor });
+  const app = new MinerApp({ quaiAddress: ADDR, host: '127.0.0.1', port: 0, scrypt: false, quaiPollMs: 60_000, hathorPollMs: 60_000, hathorGuard: 'off', cleanOnQuaiRoot: true }, { quai, hathor });
   const cleans = [];
   const origSetJob = app.sha.setJob.bind(app.sha);
   app.sha.setJob = (job, clean) => { cleans.push({ id: job.id, clean, quairoot: job.quairoot }); return origSetJob(job, clean); };
@@ -45,7 +45,7 @@ test('quairoot change triggers clean=true (flushing stale ASIC Quai work) while 
 
   // Re-run with fast poll to observe clean=true on quairoot change and clean=false on Hathor-only change
   rootSeq = 0; hSeq = 0; cleans.length = 0;
-  const app2 = new MinerApp({ quaiAddress: ADDR, host: '127.0.0.1', port: 0, scrypt: false, quaiPollMs: 60, hathorPollMs: 60_000, hathorGuard: 'off' }, { quai, hathor });
+  const app2 = new MinerApp({ quaiAddress: ADDR, host: '127.0.0.1', port: 0, scrypt: false, quaiPollMs: 60, hathorPollMs: 60_000, hathorGuard: 'off', cleanOnQuaiRoot: true }, { quai, hathor });
   const orig2 = app2.sha.setJob.bind(app2.sha);
   app2.sha.setJob = (job, clean) => { cleans.push({ clean, quairoot: job.quairoot }); return orig2(job, clean); };
   await app2.start();

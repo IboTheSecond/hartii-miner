@@ -15,9 +15,11 @@ export const EXAMPLE_CONFIG = {
   hathorNode: DEFAULTS.hathorNode,
   port: DEFAULTS.port,
   scryptPort: DEFAULTS.scryptPort,
+  kawpowPort: DEFAULTS.kawpowPort,
   startDifficulty: DEFAULTS.startDifficulty,
   hathor: true,
   scrypt: true,
+  kawpow: true,
   goal: null,
 };
 
