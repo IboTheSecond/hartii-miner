@@ -140,7 +140,7 @@ export class MinerApp extends EventEmitter {
     const srv = kind === 'sha' ? this.sha : this.scrypt;
     const hathorOn = kind === 'sha' && this.cfg.hathor;
     const seq = ++this.jobSeq;
-    const job = buildJob({ id: seq.toString(16).padStart(8, '0'), quai, hathor: hathorOn ? this.tpl.hathor : null, hathorEnabled: hathorOn, commit: this.guard.armForJob(seq) });
+    const job = buildJob({ id: seq.toString(16).padStart(8, '0'), quai, hathor: hathorOn ? this.tpl.hathor : null, hathorEnabled: hathorOn, commit: hathorOn && this.tpl.hathor ? this.guard.armForJob() : true });
     if (hathorOn && !job.hathorActive && this.#lastSkip !== job.hathorSkipReason) { this.#lastSkip = job.hathorSkipReason; this.log(`Hathor lane off for this job: ${job.hathorSkipReason}`); }
     job.quaiEndpoint = quai.endpoint ?? null; job.hathorEndpoint = job.hathorActive ? this.tpl.hathor.endpoint ?? null : null;
     srv.setJob(job, clean);

@@ -1,24 +1,20 @@
-// Live multi-chain profitability & optimization estimator for Hartii Miner (read-only, zero dependencies).
-// Measures actual live Quai SOAP templates (SHA-256, Scrypt, KawPoW), Hathor merge-mining, Rootstock (RSK) fees,
-// BTC/BCH/LTC/DOGE baselines, Quai protocol lockup bonuses (+2.81% / +8.03% / +20.06%), and stale-workshare loss.
-import { DEFAULTS, HARTII_HATHOR_ADDRESS, DEFAULT_TEST_QUAI_ADDRESS } from './constants.mjs';
+// Live profitability estimator for Hartii Miner (read-only, zero dependencies; sends nothing about the user).
+// Reads live Quai SOAP templates (SHA-256, Scrypt, KawPoW), the Hathor merge-mining template, Rootstock (RSK) fees and BTC/BCH/LTC/DOGE baselines.
+// Everything here is an ESTIMATE from public numbers. In particular: no lock bonus is computed (the public RPC cannot select one, see README),
+// and the stale-loss figure is a model of detection lag, not a measurement.
+import { DEFAULTS, HARTII_HATHOR_ADDRESS, DEFAULT_TEST_QUAI_ADDRESS, HATHOR_MINER_SHARE_PERCENT } from './constants.mjs';
 
 export const QUAI_BLOCK_TIME_SEC = 5.76;
-export const LOCKUP_TIERS = [
-  { lock: 0, label: '0 (default ~16d)', bonusPct: 0 },
-  { lock: 1, label: '1 (3 mo)', bonusPct: 2.81 },
-  { lock: 2, label: '2 (6 mo)', bonusPct: 8.03 },
-  { lock: 3, label: '3 (12 mo)', bonusPct: 20.06 },
-];
-
 export const targetToHashes = (hexTarget) => Number((1n << 256n) * 1_000_000n / BigInt('0x' + hexTarget)) / 1e6;
 
-/** Estimate fraction of hashrate lost to stale Quai workshares from polling interval + RPC RTT. */
-export function estimateStaleLossPct({ pollMs = 400, rttMs = 150, wsEnabled = false, cleanOnQuaiRoot = true } = {}) {
+/**
+ * MODEL, not a measurement: the share of a Quai block time between a new block existing and this miner hearing about it (poll interval / 2 + RPC round trip,
+ * or about half the round trip with a websocket). It is an upper bound for lost hashing: work on the previous Quai template stays valid for a few blocks
+ * (WorkSharesInclusionDepth, go-quai params/protocol_params.go, code-read), so the real loss is lower. Nothing here has been measured on hardware.
+ */
+export function estimateStaleLossPct({ pollMs = 400, rttMs = 150, wsEnabled = false } = {}) {
   const detectMs = wsEnabled ? Math.min(40, rttMs / 2) : pollMs / 2 + rttMs;
-  const flushPenaltyMs = cleanOnQuaiRoot ? 0 : 1200; // without clean=true on quairoot change, ASICs finish old work queue
-  const lagSec = (detectMs + flushPenaltyMs) / 1000;
-  return Math.min(60, +((lagSec / QUAI_BLOCK_TIME_SEC) * 100).toFixed(2));
+  return Math.min(60, +((detectMs / 1000 / QUAI_BLOCK_TIME_SEC) * 100).toFixed(2));
 }
 
 export function computeProfitSummary({
@@ -32,11 +28,13 @@ export function computeProfitSummary({
   ltcUsd = 0,
   dogeUsd = 0,
   quaiWorkshareReward = 6.7,
+  quaiRewardSource = 'assumed default',
   shaTarget = null,
   scryptTarget = null,
   kawpowTarget = null,
   hathorWeight = null,
   hathorRewardHtr = 8,
+  hathorSharePct = HATHOR_MINER_SHARE_PERCENT, // 100 when mining Hathor to your own address (hathorPayout: own)
   rskDiffHashes = null,
   rskAvgFeeRbtc = 0,
   btcDiff = null,
@@ -48,9 +46,8 @@ export function computeProfitSummary({
   wsEnabled = false,
 } = {}) {
   const day = 86400;
-  const staleBefore = estimateStaleLossPct({ pollMs: 1000, rttMs, wsEnabled: false, cleanOnQuaiRoot: false });
-  const staleNow = estimateStaleLossPct({ pollMs, rttMs, wsEnabled, cleanOnQuaiRoot: true });
-  const staleWs = estimateStaleLossPct({ pollMs, rttMs: 20, wsEnabled: true, cleanOnQuaiRoot: true });
+  const staleNow = estimateStaleLossPct({ pollMs, rttMs, wsEnabled });
+  const staleWs = estimateStaleLossPct({ pollMs, rttMs: 20, wsEnabled: true });
 
   const laneCalc = (hashrateHs, targetHex) => {
     if (!targetHex) return null;
@@ -63,7 +60,6 @@ export function computeProfitSummary({
       hitsPerDay: +hitsPerDay.toFixed(4),
       quaiPerDay: +quaiPerDay.toFixed(3),
       usdPerDay: +usdPerDay.toFixed(4),
-      withLock12moUsd: +(usdPerDay * 1.2006).toFixed(4),
     };
   };
 
@@ -74,10 +70,13 @@ export function computeProfitSummary({
   const hathor = hathorWeight
     ? (() => {
         const blocksPerDay = (shaTHs * 1e12 * day) / (2 ** hathorWeight);
-        const htrPerDay = blocksPerDay * hathorRewardHtr;
+        const foundHtrPerDay = blocksPerDay * hathorRewardHtr; // what your hash finds
+        const htrPerDay = foundHtrPerDay * hathorSharePct / 100; // what you keep (10% in hartii mode, paid in QUAI by Hartii)
         const usdPerDay = htrPerDay * htrUsd;
         return {
           weight: +hathorWeight.toFixed(2),
+          sharePct: hathorSharePct,
+          foundHtrPerDay: +foundHtrPerDay.toFixed(6),
           htrPerDay: +htrPerDay.toFixed(6),
           usdPerDay: +usdPerDay.toFixed(6),
           pctOfQuaiSha: quaiSha?.usdPerDay ? +((usdPerDay / quaiSha.usdPerDay) * 100).toFixed(4) : null,
@@ -105,24 +104,22 @@ export function computeProfitSummary({
   };
 
   return {
-    assumptions: { shaTHs, scryptGHs, kawpowMHs, quaiWorkshareReward, quaiUsd, htrUsd, btcUsd },
+    assumptions: { shaTHs, scryptGHs, kawpowMHs, quaiWorkshareReward, quaiRewardSource, hathorSharePct, quaiUsd, htrUsd, btcUsd },
     lanes: { quaiSha, quaiScrypt, quaiKawpow, hathor, rsk },
     baselines,
-    staleOptimization: {
-      legacyCleanFalse1000msPct: staleBefore,
-      currentCleanTrue400msPct: staleNow,
-      localNodeWsPct: staleWs,
-      recoveredVsLegacyPct: +(staleBefore - staleNow).toFixed(2),
-      extraWithLocalNodePct: +(staleNow - staleWs).toFixed(2),
+    staleModel: {
+      detectionLagPct: staleNow,
+      withLocalNodeWsPct: staleWs,
+      note: 'modelled upper bound (detection lag / block time), not measured on hardware',
     },
-    lockupTiers: LOCKUP_TIERS,
-    note: 'Estimates from live templates and public spot prices. Workshare payouts vary by tier/inclusion; nothing here is a guaranteed return.',
+    note: 'Estimates from live templates and public spot prices. No lock bonus is included (the public RPC cannot choose one). Workshare payouts vary; nothing here is a guaranteed return.',
   };
 }
 
 export async function fetchLiveProfit({
   quaiRpc = DEFAULTS.quaiRpc,
   hathorNode = DEFAULTS.hathorNode,
+  hathorSharePct = HATHOR_MINER_SHARE_PERCENT,
   shaTHs = 100,
   scryptGHs = 10,
   kawpowMHs = 100,
@@ -165,6 +162,7 @@ export async function fetchLiveProfit({
   const blk = blkR.status === 'fulfilled' ? blkR.value?.result : null;
   const wsRewards = (blk?.outboundEtxs || []).filter((e) => e.etxType === '0x1').map((e) => Number(BigInt(e.value)) / 1e18).filter((v) => v > 0);
   const quaiWorkshareReward = wsRewards.length ? Math.max(...wsRewards) : 6.7;
+  const quaiRewardSource = wsRewards.length ? 'read from the latest block (largest type-1 ETX, unverified heuristic)' : 'assumed default, the latest block could not be read';
   const htr = htrR.status === 'fulfilled' ? htrR.value : null;
   const rsk = rskR.status === 'fulfilled' ? rskR.value?.result : null;
 
@@ -176,7 +174,7 @@ export async function fetchLiveProfit({
     bchUsd: px['bitcoin-cash']?.usd ?? 0,
     ltcUsd: px.litecoin?.usd ?? 0,
     dogeUsd: px.dogecoin?.usd ?? 0,
-    quaiWorkshareReward,
+    quaiWorkshareReward, quaiRewardSource, hathorSharePct,
     shaTarget: shaR.status === 'fulfilled' ? shaR.value?.result?.target : null,
     scryptTarget: scrR.status === 'fulfilled' ? scrR.value?.result?.target : null,
     kawpowTarget: kpR.status === 'fulfilled' ? kpR.value?.result?.target : null,
@@ -191,23 +189,22 @@ export async function fetchLiveProfit({
 }
 
 export function renderProfitTable(p) {
-  const a = p.assumptions, l = p.lanes, b = p.baselines, s = p.staleOptimization;
+  const a = p.assumptions, l = p.lanes, b = p.baselines, s = p.staleModel;
   const lines = [
-    `Hartii Miner — Live Profitability Snapshot (QUAI $${a.quaiUsd.toFixed(5)}, HTR $${a.htrUsd.toFixed(5)}, BTC $${a.btcUsd})`,
+    `Hartii Miner: live profitability estimate (QUAI $${a.quaiUsd.toFixed(5)}, HTR $${a.htrUsd.toFixed(5)}, BTC $${a.btcUsd}). Estimates only, never a promise.`,
+    `  QUAI per workshare: ${a.quaiWorkshareReward} (${a.quaiRewardSource})`,
     `  SHA-256 @ ${a.shaTHs} TH/s:`,
-    `    Quai SOAP:         ${l.quaiSha ? `${l.quaiSha.hitsPerDay} hits/d | ${l.quaiSha.quaiPerDay} QUAI/d | $${l.quaiSha.usdPerDay.toFixed(3)}/d (12mo lock +20.06%: $${l.quaiSha.withLock12moUsd.toFixed(3)}/d)` : 'n/a'}`,
+    `    Quai SOAP:         ${l.quaiSha ? `${l.quaiSha.hitsPerDay} hits/d | ${l.quaiSha.quaiPerDay} QUAI/d | $${l.quaiSha.usdPerDay.toFixed(3)}/d` : 'n/a'}`,
     `    BTC baseline:      ${b.btcUsdPerDay != null ? `$${b.btcUsdPerDay.toFixed(3)}/d` : 'n/a'}`,
-    `    + Hathor merge:    ${l.hathor ? `${l.hathor.htrPerDay} HTR/d | $${l.hathor.usdPerDay.toFixed(5)}/d (+${l.hathor.pctOfQuaiSha ?? 0}%)` : 'n/a'}`,
-    `    + RSK (alt 41B):   ${l.rsk ? `$${l.rsk.usdPerDay.toFixed(5)}/d (+${l.rsk.pctOfQuaiSha ?? 0}%)` : 'n/a'}`,
+    `    + Hathor merge:    ${l.hathor ? `finds ${l.hathor.foundHtrPerDay} HTR/d; YOUR ${l.hathor.sharePct}% = ${l.hathor.htrPerDay} HTR/d | $${l.hathor.usdPerDay.toFixed(5)}/d (+${l.hathor.pctOfQuaiSha ?? 0}%)` : 'n/a'}`,
+    `    + RSK (alt 41B):   ${l.rsk ? `$${l.rsk.usdPerDay.toFixed(5)}/d (+${l.rsk.pctOfQuaiSha ?? 0}%), not implemented in this client` : 'n/a'}`,
     `  Scrypt @ ${a.scryptGHs} GH/s:`,
-    `    Quai SOAP:         ${l.quaiScrypt ? `${l.quaiScrypt.hitsPerDay} hits/d | ${l.quaiScrypt.quaiPerDay} QUAI/d | $${l.quaiScrypt.usdPerDay.toFixed(3)}/d (12mo lock: $${l.quaiScrypt.withLock12moUsd.toFixed(3)}/d)` : 'n/a'}`,
+    `    Quai SOAP:         ${l.quaiScrypt ? `${l.quaiScrypt.hitsPerDay} hits/d | ${l.quaiScrypt.quaiPerDay} QUAI/d | $${l.quaiScrypt.usdPerDay.toFixed(3)}/d` : 'n/a'}`,
     `    LTC+DOGE baseline: ${b.ltcUsdPerDay != null && b.dogeUsdPerDay != null ? `$${(b.ltcUsdPerDay + b.dogeUsdPerDay).toFixed(3)}/d (LTC $${b.ltcUsdPerDay.toFixed(3)} + DOGE $${b.dogeUsdPerDay.toFixed(3)})` : 'n/a'}`,
     `  KawPoW @ ${a.kawpowMHs} MH/s:`,
-    `    Quai SOAP:         ${l.quaiKawpow ? `${l.quaiKawpow.hitsPerDay} hits/d | ${l.quaiKawpow.quaiPerDay} QUAI/d | $${l.quaiKawpow.usdPerDay.toFixed(3)}/d (12mo lock: $${l.quaiKawpow.withLock12moUsd.toFixed(3)}/d)` : 'n/a'}`,
-    `  Stale-workshare optimization (5.76s Quai block time):`,
-    `    Before (1s poll, clean=false on quairoot): ~${s.legacyCleanFalse1000msPct}% lost`,
-    `    Now (400ms poll, clean=true on quairoot):  ~${s.currentCleanTrue400msPct}% lost (+${s.recoveredVsLegacyPct}% recovered)`,
-    `    With local go-quai --ws node (<20ms):      ~${s.localNodeWsPct}% lost (+${s.extraWithLocalNodePct}% extra)`,
+    `    Quai SOAP:         ${l.quaiKawpow ? `${l.quaiKawpow.hitsPerDay} hits/d | ${l.quaiKawpow.quaiPerDay} QUAI/d | $${l.quaiKawpow.usdPerDay.toFixed(3)}/d` : 'n/a'}`,
+    '  Lock bonus: not available through the public RPC, so none is counted.',
+    `  Template lag (${s.note}): ~${s.detectionLagPct}% of a block time; ~${s.withLocalNodeWsPct}% with a local node and --ws`,
   ];
   return lines.join('\n');
 }

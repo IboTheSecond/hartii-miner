@@ -33,6 +33,7 @@ export class HathorGuard {
     Object.assign(this, { file, mode, proveAfter, tripAfter, onEvent });
     this.state = mode === 'off' ? 'proven' : 'trial';
     this.commit = blank(); this.control = blank(); this.updatedAt = null; this.trippedAt = null; this.trippedReason = null;
+    this.armN = 0;
     this.#load();
   }
 
@@ -51,11 +52,14 @@ export class HathorGuard {
   }
   toJSON() { return { state: this.state, mode: this.mode, commit: this.commit, control: this.control, trippedAt: this.trippedAt, trippedReason: this.trippedReason, updatedAt: this.updatedAt }; }
 
-  /** Should job number `seq` carry the Hathor commitment? */
-  armForJob(seq) {
+  /**
+   * Should the next Hathor-capable job carry the commitment? In a trial the answer strictly alternates on this guard's OWN counter.
+   * (It used to follow the job id, which Scrypt, KawPoW and Hathor refreshes also advance: with a Scrypt lane running, every SHA job could land on the same parity and the A/B trial never ran.)
+   */
+  armForJob() {
     if (this.state === 'disabled' || this.state === 'suspect') return false;
     if (this.state === 'proven' || this.mode === 'always') return true;
-    return seq % 2 === 0; // trial: alternate
+    return this.armN++ % 2 === 0; // trial: alternate
   }
   get laneOn() { return this.state !== 'disabled'; }
 

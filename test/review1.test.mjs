@@ -71,7 +71,7 @@ test('payee: every Quai template request, on every lane, every refresh and every
     return { ok: true, json: async () => ({ result: { ...tpl[b.params[0].rules[0]], quairoot: `r${n}` } }) };
   } });
   const hathor = new HathorClient({ fetchImpl: async () => ({ ok: true, json: async () => fx('hathor-template.json') }) });
-  const app = new MinerApp({ quaiAddress: TEST, allowTestAddress: true, host: '127.0.0.1', port: 0, quaiPollMs: 40, hathorPollMs: 60_000 }, { quai, hathor });
+  const app = new MinerApp({ quaiAddress: TEST, allowTestAddress: true, host: '127.0.0.1', port: 0, scryptPort: 0, quaiPollMs: 40, hathorPollMs: 60_000 }, { quai, hathor });
   await app.start();
   const gpu = net.connect(app.kaw.port, '127.0.0.1'); gpu.write(JSON.stringify({ id: 1, method: 'mining.subscribe', params: [] }) + '\n' + JSON.stringify({ id: 2, method: 'mining.authorize', params: [`${TEST}.g`, 'x'] }) + '\n');
   await new Promise((r) => setTimeout(r, 500)); gpu.destroy(); await app.stop();

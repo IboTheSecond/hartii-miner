@@ -140,8 +140,9 @@ switch (cmd) {
     console.log(t ? t.trim().split('\n').slice(-Number(args.n || 20)).join('\n') : 'no proofs yet (a proof is written only when a node answers a real submit).'); break;
   }
   case 'profit': {
+    const pc = loadConfig(args.config || configPath());
     const p = await fetchLiveProfit({
-      quaiRpc: loadConfig(args.config || configPath()).quaiRpc || DEFAULTS.quaiRpc,
+      quaiRpc: pc.quaiRpc || DEFAULTS.quaiRpc, hathorSharePct: pc.hathorPayout === 'own' ? 100 : undefined,
       shaTHs: Number(args.sha || 100), scryptGHs: Number(args.scrypt || 10), kawpowMHs: Number(args.kawpow || 100),
     });
     console.log(args.json ? JSON.stringify(p, null, 1) : renderProfitTable(p)); break;

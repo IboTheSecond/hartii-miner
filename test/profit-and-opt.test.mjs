@@ -103,7 +103,7 @@ test('QuaiWsTrigger subscribes to newHeads and fires onHead on notifications', (
   assert.equal(wsInst.closed, true);
 });
 
-test('profit estimator computes live lane yields, lockup bonus, and stale savings accurately', () => {
+test('profit estimator computes live lane yields; no lock bonus is claimed and the stale figure is labelled as a model', () => {
   const s = computeProfitSummary({
     shaTHs: 100, scryptGHs: 10, kawpowMHs: 100,
     quaiUsd: 0.00533, htrUsd: 0.00216, btcUsd: 47000, ltcUsd: 39.58, dogeUsd: 0.04729,
@@ -116,10 +116,11 @@ test('profit estimator computes live lane yields, lockup bonus, and stale saving
     btcDiff: 134676186573113, ltcDiff: 78885953, dogeDiff: 64612149,
   });
   assert.ok(s.lanes.quaiSha.usdPerDay > 2.0);
-  assert.ok(s.lanes.quaiSha.withLock12moUsd > s.lanes.quaiSha.usdPerDay * 1.2);
-  assert.ok(s.staleOptimization.recoveredVsLegacyPct > 20);
+  assert.equal(s.lanes.quaiSha.withLock12moUsd, undefined, 'the public RPC cannot select a lock, so no bonus is computed');
+  assert.equal(s.lockupTiers, undefined);
+  assert.ok(s.staleModel.detectionLagPct > s.staleModel.withLocalNodeWsPct);
   assert.ok(estimateStaleLossPct({ wsEnabled: true, rttMs: 20 }) < 1);
   const txt = renderProfitTable(s);
   assert.match(txt, /Quai SOAP/);
-  assert.match(txt, /Stale-workshare optimization/);
+  assert.match(txt, /modelled upper bound/); assert.match(txt, /Lock bonus: not available/); assert.ok(!/20\.06|12mo/.test(txt));
 });
