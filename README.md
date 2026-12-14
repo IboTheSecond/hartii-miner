@@ -175,6 +175,12 @@ Lists (`quaiRpc`, `hathorNode`) are tried in order with exponential backoff; a b
 
 `node scripts/hathor-payouts.mjs [--csv]` is read-only: it lists merge-mined blocks paid to the Hartii address, reads each tag, and prints per Quai address the HTR found, 10% of it, the QUAI equivalent and the block ids. It never signs or sends.
 
+## Other merge-mined coins (researched, not added)
+
+Namecoin, Fractal Bitcoin, Syscoin, Elastos and Rootstock were researched on 2026-12-14 for mainnet. None has a public
+endpoint for merged-mining work (each needs its own full node), and together they add about +0.03% of income per TH.
+Hathor stays the only extra lane. Details, endpoints checked and numbers: [docs/aux-chains-research-2026-12-14.md](docs/aux-chains-research-2026-12-14.md).
+
 ## Known limits
 
 - The Quai payee is whatever the RPC node puts in the template (see Trust above); the client cannot check it offline.
