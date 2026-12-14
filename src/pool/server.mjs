@@ -24,7 +24,7 @@ export function parseUser(u) {
 /** Pure share check: rebuild the header the way the miner did and hash it. Does not touch session state. */
 export function checkShare(job, { en1, en2, ntime, nonce, versionBits }, versionMask = 0, algo = 'sha256') {
   const cb = buildCoinbase(job.coinb1, en1, en2, job.coinb2);
-  const root = merkleRoot(cb, job.branchNatural);
+  const root = merkleRoot(cb, job.branchBufs || job.branchNatural);
   const version = versionMask && versionBits != null ? ((job.version & ~versionMask) | (versionBits & versionMask)) >>> 0 : job.version;
   const header = buildHeader({ version, prevhashStratum: job.prevhashStratum, merkleRoot: root, ntime, nbits: job.nbits, nonce });
   const digest = algo === 'scrypt' ? scryptHash(header) : sha256d(header);
@@ -33,30 +33,44 @@ export function checkShare(job, { en1, en2, ntime, nonce, versionBits }, version
 
 export class StratumServer extends EventEmitter {
   constructor({ algo = 'sha256', host = '0.0.0.0', port = 3333, en1Size = 2, startDifficulty = 1024, minDifficulty = 0.001, maxDifficulty = 4294967296,
-    vardiffTargetPerMin = 15, vardiffRetargetMs = 30_000, maxJobs = 24 } = {}) {
+    vardiffTargetPerMin = 15, vardiffRetargetMs = 20_000, maxJobs = 24, staleGraceMs = 3000, ntimeSlackSec = 30, now = () => Date.now() } = {}) {
     super();
-    Object.assign(this, { algo, diff1Bits: algo === 'scrypt' ? 240 : 224, hashesPerDiff: algo === 'scrypt' ? 2 ** 16 : 2 ** 32, host, port, en1Size, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs });
+    Object.assign(this, { algo, diff1Bits: algo === 'scrypt' ? 240 : 224, hashesPerDiff: algo === 'scrypt' ? 2 ** 16 : 2 ** 32, host, port, en1Size, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, staleGraceMs, ntimeSlackSec, now });
     this.sessions = new Map(); this.jobs = new Map(); this.current = null;
     this.nextSid = 1; this.server = null;
-    this.totals = { accepted: 0, rejected: 0, reasons: {}, started: Date.now() };
+    this.totals = { accepted: 0, rejected: 0, staleAccepted: 0, reasons: {}, started: Date.now() };
+    this.sweeper = null;
   }
 
   listen() {
     return new Promise((resolve, reject) => {
       this.server = net.createServer((sock) => this.#onConn(sock));
       this.server.once('error', reject);
-      this.server.listen(this.port, this.host, () => { this.port = this.server.address().port; resolve(this.port); });
+      this.server.listen(this.port, this.host, () => { this.port = this.server.address().port; this.sweeper = setInterval(() => this.#sweep(), 10_000); this.sweeper.unref?.(); resolve(this.port); });
     });
   }
-  close() { for (const s of this.sessions.values()) s.sock.destroy(); return new Promise((r) => (this.server ? this.server.close(() => r()) : r())); }
+  close() { clearInterval(this.sweeper); for (const s of this.sessions.values()) s.sock.destroy(); return new Promise((r) => (this.server ? this.server.close(() => r()) : r())); }
 
   /** Install a new job and push it to every authorized worker. clean = miners must drop older work. */
   setJob(job, clean = true) {
+    const t = this.now();
+    if (clean) { // old jobs stay submittable for a short grace so in-flight shares are not thrown away as stale
+      for (const [id, j] of this.jobs) if (id !== job.id) { if (!this.staleGraceMs) this.jobs.delete(id); else j.expiresAt ??= t + this.staleGraceMs; }
+    }
+    for (const [id, j] of this.jobs) if (j.expiresAt && j.expiresAt < t - 60_000) this.jobs.delete(id);
+    job.branchBufs ??= (job.branchNatural || []).map((b) => (Buffer.isBuffer(b) ? b : Buffer.from(b, 'hex')));
     this.jobs.set(job.id, job);
-    if (clean) for (const [id, j] of this.jobs) if (id !== job.id) this.jobs.delete(id);
     while (this.jobs.size > this.maxJobs) this.jobs.delete(this.jobs.keys().next().value);
     this.current = job;
     for (const s of this.sessions.values()) if (s.authorized) this.#sendJob(s, clean);
+  }
+
+  /** Highest share difficulty that is still no harder than the chain's own workshare target: every target hit must also be a counted share. */
+  diffCap() {
+    const t = this.current?.quaiTarget;
+    if (!t || t <= 0n) return this.maxDifficulty;
+    const d = Number((1n << BigInt(this.diff1Bits + 20)) / t) / 2 ** 20;
+    return Math.min(this.maxDifficulty, Math.max(this.minDifficulty, d));
   }
 
   #onConn(sock) {
@@ -65,9 +79,9 @@ export class StratumServer extends EventEmitter {
     const en1 = (sid & ((2 ** (8 * this.en1Size)) - 1)).toString(16).padStart(this.en1Size * 2, '0');
     const s = { sid, sock, en1, subscribed: false, authorized: false, user: null, address: '', worker: '', fixedDiff: null,
       diff: this.startDifficulty, prevDiff: null, versionMask: 0, accepted: 0, rejected: 0, lastShare: 0, since: Date.now(),
-      window: [], vdStart: Date.now(), vdShares: 0, remote: sock.remoteAddress };
+      window: [], vdStart: Date.now(), vdShares: 0, vdCredit: 0, remote: sock.remoteAddress };
     this.sessions.set(sid, s);
-    sock.setEncoding('utf8'); sock.setNoDelay(true);
+    sock.setEncoding('utf8'); sock.setNoDelay(true); sock.setKeepAlive(true, 15_000);
     let buf = '';
     sock.on('data', (d) => {
       buf += d;
@@ -143,10 +157,13 @@ export class StratumServer extends EventEmitter {
     const [, jobId, en2, ntimeHex, nonceHex, vbHex] = m.params || [];
     const job = this.jobs.get(jobId);
     if (!job) return this.#reject(s, m.id, ERR.STALE);
+    const nowMs = this.now();
+    const wasStale = job.expiresAt != null;
+    if (wasStale && job.expiresAt < nowMs) return this.#reject(s, m.id, ERR.STALE);
     const hexOk = (v, n) => typeof v === 'string' && v.length === n && /^[0-9a-fA-F]+$/.test(v);
     if (!hexOk(en2, job.en2Size * 2) || !hexOk(ntimeHex, 8) || !hexOk(nonceHex, 8)) return this.#reject(s, m.id, ERR.OTHER, 'malformed submit');
     const ntime = parseInt(ntimeHex, 16), nonce = parseInt(nonceHex, 16);
-    if (ntime < job.mintime || ntime > job.ntime + 7200) return this.#reject(s, m.id, ERR.OTHER, 'ntime out of range');
+    if (ntime < job.mintime || ntime > Math.max(job.ntime, Math.floor(this.now() / 1000)) + this.ntimeSlackSec) return this.#reject(s, m.id, ERR.OTHER, 'ntime out of range');
     const versionBits = vbHex != null && hexOk(vbHex, 8) ? parseInt(vbHex, 16) >>> 0 : null;
     const key = `${s.en1}:${en2.toLowerCase()}:${ntime}:${nonce}:${versionBits}`;
     if (job.seen.has(key)) return this.#reject(s, m.id, ERR.DUP);
@@ -161,26 +178,47 @@ export class StratumServer extends EventEmitter {
     const okTarget = diffToTarget(s.diff, this.diff1Bits), prevTarget = s.prevDiff ? diffToTarget(s.prevDiff, this.diff1Bits) : 0n;
     if (r.hashBig > okTarget && r.hashBig > prevTarget) return this.#reject(s, m.id, ERR.LOW);
     const credited = r.hashBig <= okTarget ? s.diff : s.prevDiff;
-    s.accepted++; this.totals.accepted++; s.lastShare = Date.now();
-    s.window.push([Date.now(), credited]); if (s.window.length > 400) s.window.shift();
+    s.accepted++; this.totals.accepted++; if (wasStale) this.totals.staleAccepted++; s.lastShare = this.now();
+    s.window.push([this.now(), credited]); s.vdCredit += credited; if (s.window.length > 400) s.window.shift();
     this.#reply(s, m.id, true);
     this.emit('share', { session: s, accepted: true, diff: credited });
-    this.#vardiff(s);
+    this.vardiff(s);
   }
 
-  #vardiff(s) {
+  /**
+   * Hashrate-based retarget: estimate the worker's hashrate from the difficulty it actually delivered, then set the difficulty
+   * that yields vardiffTargetPerMin shares per minute (about 15: low enough to keep an ASIC's link quiet, high enough to measure).
+   * First look after 3 shares or 20 s, so a 300 TH/s rig converges in a few steps instead of minutes; each step moves at most 16x.
+   */
+  vardiff(s) {
     if (s.fixedDiff) return;
     s.vdShares++;
-    const el = Date.now() - s.vdStart;
-    if (el < this.vardiffRetargetMs && s.vdShares < 40) return;
-    const perMin = s.vdShares / (el / 60000);
-    const ratio = Math.min(4, Math.max(0.25, perMin / this.vardiffTargetPerMin));
-    s.vdStart = Date.now(); s.vdShares = 0;
-    if (ratio > 0.7 && ratio < 1.4) return;
-    const nd = Math.min(this.maxDifficulty, Math.max(this.minDifficulty, s.diff * ratio));
-    if (nd === s.diff) return;
-    s.diff = nd; this.#sendJob(s, false);
-    this.emit('log', `vardiff ${s.worker}: ${nd.toFixed(3)}`);
+    const el = this.now() - s.vdStart;
+    if (s.vdShares < 3 && el < this.vardiffRetargetMs) return;
+    this.#retarget(s, el);
+  }
+  #retarget(s, el) {
+    const perMin = (s.vdCredit / (el / 60000));          // credited difficulty per minute
+    s.vdStart = this.now(); s.vdShares = 0; s.vdCredit = 0;
+    if (!(perMin > 0)) return;
+    const want = perMin / this.vardiffTargetPerMin;     // difficulty that yields the target share rate
+    const ratio = Math.min(16, Math.max(1 / 16, want / s.diff));
+    if (ratio > 0.8 && ratio < 1.25) return;
+    const nd = Math.min(this.diffCap(), Math.max(this.minDifficulty, s.diff * ratio));
+    if (Math.abs(nd - s.diff) / s.diff < 0.05) return;
+    s.diff = nd; this.#sendDiff(s);
+    this.emit('log', `vardiff ${s.worker}: ${+nd.toPrecision(4)}`);
+  }
+  /** Only set_difficulty, no repeated job: re-sending an identical job makes some ASIC firmware restart its work. In-flight shares at the old difficulty are still credited (prevDiff). */
+  #sendDiff(s) { if (s.sentDiff !== s.diff) { s.prevDiff = s.sentDiff ?? null; s.sentDiff = s.diff; this.#send(s, { id: null, method: 'mining.set_difficulty', params: [s.diff] }); } }
+
+  /** Every 10 s: a worker that has gone quiet at a too-high difficulty gets it lowered (a rig that was swapped for a smaller one, a restart). */
+  #sweep() {
+    const t = this.now();
+    for (const s of this.sessions.values()) {
+      if (!s.authorized || s.fixedDiff || s.diff <= this.minDifficulty) continue;
+      if (t - Math.max(s.vdStart, s.lastShare) > 60_000) { s.diff = Math.max(this.minDifficulty, s.diff / 4); s.vdStart = t; s.vdShares = 0; s.vdCredit = 0; this.#sendDiff(s); this.emit('log', `vardiff ${s.worker}: quiet, easing to ${+s.diff.toPrecision(4)}`); }
+    }
   }
 
   /** Hashrate (H/s) of a worker, from credited share difficulty in the last 5 minutes. */
