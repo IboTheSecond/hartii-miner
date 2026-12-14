@@ -1,0 +1,27 @@
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { DEFAULT_TEST_QUAI_ADDRESS, DEFAULTS } from './constants.mjs';
+
+export const homeDir = () => process.env.HARTII_MINER_HOME || join(homedir(), '.hartii-miner');
+export const configPath = () => join(homeDir(), 'config.json');
+export const statusPath = () => join(homeDir(), 'status.json');
+
+export const EXAMPLE_CONFIG = {
+  quaiAddress: DEFAULT_TEST_QUAI_ADDRESS,
+  quaiRpc: DEFAULTS.quaiRpc,
+  hathorNode: DEFAULTS.hathorNode,
+  port: DEFAULTS.port,
+  scryptPort: DEFAULTS.scryptPort,
+  startDifficulty: DEFAULTS.startDifficulty,
+  hathor: true,
+  scrypt: true,
+  goal: null,
+};
+
+export function loadConfig(path = configPath()) {
+  if (!existsSync(path)) return {};
+  try { return JSON.parse(readFileSync(path, 'utf8')); } catch (e) { throw new Error(`cannot read ${path}: ${e.message}`); }
+}
+export function writeConfig(cfg, path = configPath()) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(cfg, null, 2) + '\n'); }
+export const isQuaiAddress = (a) => /^0x00[0-7][0-9a-fA-F]{37}$/.test(a || ''); // Cyprus-1 Quai (not a Qi) address shape

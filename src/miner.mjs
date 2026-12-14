@@ -12,6 +12,7 @@ const user = args.user;
 const pass = args.pass || 'x';
 const threads = Number(args.threads || Math.max(1, os.cpus().length - 4));
 const minutes = Number(args.minutes || 5);
+const stopAfterShares = Number(args.shares || 0); // exit once this many shares were accepted (used by `hartii-miner test`)
 if (!user) { console.error('--user <address>.<worker> is required'); process.exit(2); }
 
 const sha256d = (buf) => createHash('sha256').update(createHash('sha256').update(buf).digest()).digest();
@@ -42,9 +43,9 @@ sock.on('data', (d) => {
 sock.on('error', (e) => { log('socket error', e.message); finish(1); });
 sock.on('close', () => { log('connection closed'); finish(0); });
 
-function send(method, params) {
+function send(method, params, label = method) {
   const id = reqId++;
-  pending.set(id, method);
+  pending.set(id, label);
   sock.write(JSON.stringify({ id, method, params }) + '\n');
   return id;
 }
@@ -68,7 +69,7 @@ function handle(msg) {
       log(msg.result ? `authorized ${user}` : `authorize refused: ${JSON.stringify(msg.error)}`);
       if (!msg.result) finish(1);
     } else if (what.startsWith('submit')) {
-      if (msg.result === true) { stats.accepted++; log(`share ACCEPTED (${what})`); }
+      if (msg.result === true) { stats.accepted++; log(`share ACCEPTED (${what})`); if (stopAfterShares && stats.accepted >= stopAfterShares) finish(0); }
       else { stats.rejected++; const r = JSON.stringify(msg.error); stats.rejectReasons[r] = (stats.rejectReasons[r] || 0) + 1; log(`share rejected (${what}): ${r}`); }
     }
   }
@@ -105,7 +106,7 @@ function onWorker(m) {
     if (!entry) return;
     stats.found++;
     const nonceHex = m.nonce.toString(16).padStart(8, '0');
-    send(`submit job ${m.jobKey} nonce ${nonceHex}`, [user, entry.job.id, entry.en2, entry.job.ntime, nonceHex]);
+    send('mining.submit', [user, entry.job.id, entry.en2, entry.job.ntime, nonceHex], `submit job ${m.jobKey} nonce ${nonceHex}`);
   }
 }
 
@@ -114,12 +115,12 @@ const timer = setInterval(() => {
   const secs = (Date.now() - stats.start) / 1000;
   log(`hashrate ${(stats.hashes / secs / 1e6).toFixed(2)} MH/s | found ${stats.found} | accepted ${stats.accepted} | rejected ${stats.rejected}`);
 }, 15_000);
-setTimeout(() => finish(0), minutes * 60_000);
+const stopTimer = setTimeout(() => finish(0), minutes * 60_000);
 
 let done = false;
 function finish(code) {
   if (done) return; done = true;
-  clearInterval(timer);
+  clearInterval(timer); clearTimeout(stopTimer);
   const secs = (Date.now() - stats.start) / 1000;
   console.log(JSON.stringify({ pool: `${host}:${port}`, threads, seconds: Math.round(secs), hashrateMHs: Number((stats.hashes / secs / 1e6).toFixed(3)), difficulty, found: stats.found, accepted: stats.accepted, rejected: stats.rejected, rejectReasons: stats.rejectReasons }, null, 1));
   workers.forEach((w) => w.terminate());

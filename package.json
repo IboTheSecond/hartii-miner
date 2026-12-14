@@ -7,7 +7,7 @@
   "bin": { "hartii-miner": "src/cli.mjs" },
   "engines": { "node": ">=20" },
   "scripts": {
-    "test": "node --test test/",
+    "test": "node --test test/*.test.mjs",
     "start": "node src/cli.mjs start",
     "selftest": "node src/cli.mjs test"
   },

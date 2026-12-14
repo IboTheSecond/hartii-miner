@@ -6,7 +6,7 @@ import { buildCoinbase, buildHeader, merkleRoot, sha256d, rev, hashToBig } from 
 import { buildJob } from '../src/pool/jobs.mjs';
 import { verifyBlock, parseBlock, MAGIC } from './helpers/hathor-parser.mjs';
 
-const load = (f) => JSON.parse(readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8'));
+const load = (f) => JSON.parse(readFileSync(new URL(`../src/fixtures/${f}`, import.meta.url), 'utf8'));
 const quaiTpl = load('quai-sha-template.json').result;
 const hathorRaw = () => structuredClone(load('hathor-template.json'));
 

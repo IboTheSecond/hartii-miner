@@ -1,5 +1,5 @@
 // Bitcoin-family primitives shared by the pool, Quai and Hathor code. Node built-ins only.
-import { createHash } from 'node:crypto';
+import { createHash, scryptSync } from 'node:crypto';
 
 export const sha256 = (b) => createHash('sha256').update(b).digest();
 export const sha256d = (b) => sha256(sha256(b));
@@ -50,12 +50,15 @@ export function compactToTarget(nbits) {
 }
 
 const SCALE = 1 << 20;
-/** Stratum difficulty -> share target, go-quai convention: diff 1 = 2^32 hashes, so target = 2^224 / d. */
-export function diffToTarget(d) {
+/** Stratum difficulty -> share target, go-quai convention: SHA diff 1 = 2^32 hashes (target 2^224/d); Scrypt diff 1 = 2^16 hashes (pass 240). */
+export function diffToTarget(d, diff1Bits = 224) {
   const scaled = BigInt(Math.max(1, Math.round(d * SCALE)));
-  const t = (1n << (224n + 20n)) / scaled;
+  const t = (1n << (BigInt(diff1Bits) + 20n)) / scaled;
   const max = (1n << 256n) - 1n;
   return t > max ? max : t;
 }
 /** Inverse (approximate): the stratum difficulty a hash achieved. */
 export const hashToDiff = (h) => (h === 0n ? Infinity : Number((1n << 256n) * 1_000_000n / h) / 1e6 / 2 ** 32);
+
+/** Litecoin-style scrypt PoW hash of an 80-byte header (N=1024, r=1, p=1, header as password and salt). */
+export const scryptHash = (header) => scryptSync(header, header, 32, { N: 1024, r: 1, p: 1 });
