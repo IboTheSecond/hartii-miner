@@ -11,13 +11,15 @@ import { finalDigest, digestToBig, diffToTargetHex, targetToDiff, KAWPOW_DIFF1 }
 import { kawNotifyParams } from './jobs.mjs';
 import { nextDifficulty } from '../pool/vardiff.mjs';
 import { parseUser, parsePassword } from '../pool/server.mjs';
+import { ConnPolicy, normIp, validEnvelope, cleanWorker } from '../security.mjs';
 
 const HEX = (v, n) => typeof v === 'string' && new RegExp(`^(0x)?[0-9a-fA-F]{${n}}$`).test(v);
 const strip = (v) => v.replace(/^0x/i, '');
 
 export class KawServer extends EventEmitter {
-  constructor({ host = '0.0.0.0', port = 3335, startDifficulty = 0.05, minDifficulty = 0.001, maxDifficulty = 2 ** 32, vardiffTargetPerMin = 15, vardiffRetargetMs = 30_000, maxJobs = 16, staleGraceMs = 4000, now = () => Date.now() } = {}) {
+  constructor({ host = '0.0.0.0', port = 3335, startDifficulty = 0.05, minDifficulty = 0.001, maxDifficulty = 2 ** 32, vardiffTargetPerMin = 15, vardiffRetargetMs = 30_000, maxJobs = 16, staleGraceMs = 4000, now = () => Date.now(), limits = {} } = {}) {
     super();
+    this.policy = new ConnPolicy({ now, ...limits });
     Object.assign(this, { host, port, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, staleGraceMs, now });
     this.sessions = new Map(); this.jobs = new Map(); this.current = null; this.nextSid = 1; this.server = null;
     this.totals = { accepted: 0, rejected: 0, staleAccepted: 0, reasons: {}, started: Date.now() };
@@ -39,20 +41,18 @@ export class KawServer extends EventEmitter {
   }
 
   #onConn(sock) {
+    const refusal = this.policy.admit(sock.remoteAddress);
+    if (refusal) { this.emit('log', `refused ${normIp(sock.remoteAddress)}: ${refusal}`); return sock.destroy(); }
     const sid = this.nextSid++;
     const s = { sid, sock, en1: randomBytes(1).toString('hex'), subscribed: false, authorized: false, user: '', address: '', worker: '', fixedDiff: null, diff: this.startDifficulty, prevDiff: null, sentTarget: null,
       accepted: 0, rejected: 0, lastShare: 0, vdStart: this.now(), vdCredit: 0, vdShares: 0, window: [], remote: sock.remoteAddress };
-    this.sessions.set(sid, s); sock.setEncoding('utf8'); sock.setNoDelay(true);
-    let buf = '';
-    sock.on('data', (d) => {
-      buf += d; if (buf.length > 16384) return sock.destroy();
-      let i; while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue;
-        let m; try { m = JSON.parse(line); } catch { continue; }
-        if (m && typeof m === 'object') { try { this.#handle(s, m); } catch (e) { this.emit('log', `kawpow worker ${s.worker || sid}: ${e.message}`); } }
-      }
-    });
-    sock.on('error', () => {}); sock.on('close', () => { this.sessions.delete(sid); this.emit('disconnect', s); });
+    this.sessions.set(sid, s); sock.setNoDelay(true);
+    this.policy.attach(sock, (line) => {
+      let m; try { m = JSON.parse(line); } catch { return; }
+      if (!validEnvelope(m)) return;
+      try { this.#handle(s, m); } catch (e) { this.emit('log', `kawpow worker ${s.worker || sid}: ${String(e.message).slice(0, 120)}`); }
+    }, { isAuthorized: () => s.authorized });
+    sock.on('error', () => {}); sock.on('close', () => { this.policy.release(sock.remoteAddress); this.sessions.delete(sid); this.emit('disconnect', s); });
     this.emit('connect', s);
   }
   #send(s, o) { if (!s.sock.destroyed) s.sock.write(JSON.stringify(o) + '\n'); }
@@ -63,7 +63,7 @@ export class KawServer extends EventEmitter {
       case 'mining.subscribe': s.subscribed = true; return this.#reply(s, m.id, [null, s.en1]);
       case 'mining.extranonce.subscribe': return this.#reply(s, m.id, true);
       case 'mining.authorize': {
-        const { address, worker } = parseUser(m.params?.[0]); s.user = String(m.params?.[0] ?? ''); s.address = address; s.worker = worker.slice(0, 64);
+        const { address, worker } = parseUser(m.params?.[0]); s.user = String(m.params?.[0] ?? '').slice(0, 128); s.address = address.slice(0, 64); s.worker = cleanWorker(worker);
         const d = parsePassword(m.params?.[1]); if (d) { s.fixedDiff = d; s.diff = d; }
         s.authorized = true; this.#reply(s, m.id, true); this.emit('authorize', s);
         if (this.current) this.#sendJob(s, true); return;

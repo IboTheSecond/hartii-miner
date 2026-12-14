@@ -20,6 +20,7 @@ export const EXAMPLE_CONFIG = {
   hathor: true,
   scrypt: true,
   kawpow: true,
+  hathorPayout: 'hartii', // or 'own' together with hathorAddress: "H..."
   goal: null,
 };
 
@@ -28,4 +29,4 @@ export function loadConfig(path = configPath()) {
   try { return JSON.parse(readFileSync(path, 'utf8')); } catch (e) { throw new Error(`cannot read ${path}: ${e.message}`); }
 }
 export function writeConfig(cfg, path = configPath()) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(cfg, null, 2) + '\n'); }
-export const isQuaiAddress = (a) => /^0x00[0-7][0-9a-fA-F]{37}$/.test(a || ''); // Cyprus-1 Quai (not a Qi) address shape
+export const isQuaiAddress = (a) => /^0x00[0-7][0-9a-fA-F]{37}$/.test(a || ''); // shape only; use checkQuaiAddress (address.mjs) for the checksum

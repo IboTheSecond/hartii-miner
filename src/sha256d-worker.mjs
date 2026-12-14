@@ -1,14 +1,14 @@
 // Hashing worker: scans a nonce range for one job and reports shares that meet the target.
+// Uses a JS midstate SHA-256 (src/lib/sha256d-fast.mjs), about 4-5x faster than two node:crypto createHash calls per hash.
 import { parentPort } from 'node:worker_threads';
-import { createHash } from 'node:crypto';
+import { HeaderScanner } from './lib/sha256d-fast.mjs';
 
-const sha256d = (buf) => createHash('sha256').update(createHash('sha256').update(buf).digest()).digest();
-
-let current = null; // { jobKey, header (Buffer 80), target (BigInt), start, end }
+let current = null; // { jobKey, scanner, top, target (BigInt), start, end }
 
 parentPort.on('message', (msg) => {
   if (msg.type === 'job') {
-    current = { ...msg, header: Buffer.from(msg.header, 'hex'), target: BigInt(msg.target) };
+    const header = Buffer.from(msg.header, 'hex'); const target = BigInt(msg.target);
+    current = { ...msg, scanner: new HeaderScanner(header), target, top: Number(target >> 224n) };
     setImmediate(scan);
   } else if (msg.type === 'stop') {
     current = null;
@@ -18,19 +18,15 @@ parentPort.on('message', (msg) => {
 function scan() {
   const job = current;
   if (!job) return;
-  const { header, target } = job;
-  const top = target >> 224n;
+  const { scanner, target, top } = job;
   let hashes = 0;
-  const batch = 5_000; // small batches so a new job is picked up within milliseconds
+  const batch = 50_000; // still picks up a new job within a few tens of milliseconds
   const stop = Math.min(job.start + batch, job.end);
   for (let n = job.start; n < stop; n++) {
-    header.writeUInt32LE(n >>> 0, 76);
-    const h = sha256d(header);
     hashes++;
-    // Compare as a little-endian 256-bit number; quick reject on the top 4 bytes first.
-    if (BigInt(h.readUInt32LE(28)) > top) continue;
-    const value = BigInt('0x' + Buffer.from(h).reverse().toString('hex'));
-    if (value <= target) parentPort.postMessage({ type: 'share', jobKey: job.jobKey, nonce: n >>> 0, hash: Buffer.from(h).reverse().toString('hex') });
+    if (scanner.top(n) > top) continue;
+    const h = scanner.last(); const display = Buffer.from(h).reverse();
+    if (BigInt('0x' + display.toString('hex')) <= target) parentPort.postMessage({ type: 'share', jobKey: job.jobKey, nonce: n >>> 0, hash: display.toString('hex') });
   }
   parentPort.postMessage({ type: 'hashes', count: hashes });
   if (current !== job) return; // a new job arrived

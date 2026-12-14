@@ -1,7 +1,7 @@
 // Everything the owner decided in one place. Open source: nothing here is hidden from the user.
 
 /** Hartii's Hathor payout address. Every client merge-mines Hathor to this one address (public, no keys here). */
-export const HARTII_HATHOR_ADDRESS = 'HS7GBbGjgXMgkqZ9Jhb8deSfNkuiv1QuQK';
+export const HARTII_HATHOR_ADDRESS = 'HG4Frrn5xoZw93d3ZRoB6rfKnaqJoEiKz1';
 
 /** Share of the Hathor (HTR) a client's own hash finds that goes back to that client, paid in QUAI by Hartii. */
 export const HATHOR_MINER_SHARE_PERCENT = 10;

@@ -4,6 +4,7 @@ import net from 'node:net';
 import { EventEmitter } from 'node:events';
 import { sha256d, scryptHash, buildCoinbase, merkleRoot, buildHeader, hashToBig, diffToTarget } from '../lib/btc.mjs';
 import { notifyParams } from './jobs.mjs';
+import { ConnPolicy, normIp, validEnvelope, cleanWorker } from '../security.mjs';
 
 export const ERR = {
   OTHER: [20, 'Other/Unknown'], STALE: [21, 'Job not found (stale)'], DUP: [22, 'Duplicate share'],
@@ -12,13 +13,14 @@ export const ERR = {
 const VERSION_MASK = 0x1fffe000; // BIP320
 
 export function parsePassword(pw) {
-  const m = /(?:^|[,;\s])d=([0-9.]+(?:e-?\d+)?)/i.exec(pw || '');
+  const m = /(?:^|[,;\s])d=([0-9.]+(?:e-?\d+)?)/i.exec(typeof pw === 'string' ? pw.slice(0, 128) : '');
   const d = m ? Number(m[1]) : NaN;
   return Number.isFinite(d) && d > 0 ? d : null;
 }
-export function parseUser(u) {
-  const i = (u || '').indexOf('.');
-  return i < 0 ? { address: u || '', worker: 'default' } : { address: u.slice(0, i), worker: u.slice(i + 1) || 'default' };
+export function parseUser(u0) {
+  const u = typeof u0 === 'string' ? u0.slice(0, 128) : '';
+  const i = u.indexOf('.');
+  return i < 0 ? { address: u, worker: 'default' } : { address: u.slice(0, i), worker: u.slice(i + 1) || 'default' };
 }
 
 /** Pure share check: rebuild the header the way the miner did and hash it. Does not touch session state. */
@@ -33,8 +35,9 @@ export function checkShare(job, { en1, en2, ntime, nonce, versionBits }, version
 
 export class StratumServer extends EventEmitter {
   constructor({ algo = 'sha256', host = '0.0.0.0', port = 3333, en1Size = 2, startDifficulty = 1024, minDifficulty = 0.001, maxDifficulty = 4294967296,
-    vardiffTargetPerMin = 15, vardiffRetargetMs = 20_000, maxJobs = 24, staleGraceMs = 3000, ntimeSlackSec = 30, now = () => Date.now() } = {}) {
+    vardiffTargetPerMin = 15, vardiffRetargetMs = 20_000, maxJobs = 24, staleGraceMs = 3000, ntimeSlackSec = 30, now = () => Date.now(), limits = {} } = {}) {
     super();
+    this.policy = new ConnPolicy({ now, ...limits });
     Object.assign(this, { algo, diff1Bits: algo === 'scrypt' ? 240 : 224, hashesPerDiff: algo === 'scrypt' ? 2 ** 16 : 2 ** 32, host, port, en1Size, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, staleGraceMs, ntimeSlackSec, now });
     this.sessions = new Map(); this.jobs = new Map(); this.current = null;
     this.nextSid = 1; this.server = null;
@@ -74,27 +77,22 @@ export class StratumServer extends EventEmitter {
   }
 
   #onConn(sock) {
-    if (this.sessions.size >= 65000) return sock.destroy();
+    const refusal = this.policy.admit(sock.remoteAddress);
+    if (refusal) { this.emit('log', `refused ${normIp(sock.remoteAddress)}: ${refusal}`); return sock.destroy(); }
     const sid = this.nextSid++;
     const en1 = (sid & ((2 ** (8 * this.en1Size)) - 1)).toString(16).padStart(this.en1Size * 2, '0');
     const s = { sid, sock, en1, subscribed: false, authorized: false, user: null, address: '', worker: '', fixedDiff: null,
       diff: this.startDifficulty, prevDiff: null, versionMask: 0, accepted: 0, rejected: 0, lastShare: 0, since: Date.now(),
       window: [], vdStart: Date.now(), vdShares: 0, vdCredit: 0, remote: sock.remoteAddress };
     this.sessions.set(sid, s);
-    sock.setEncoding('utf8'); sock.setNoDelay(true); sock.setKeepAlive(true, 15_000);
-    let buf = '';
-    sock.on('data', (d) => {
-      buf += d;
-      if (buf.length > 65536) return sock.destroy();
-      let i; while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-        if (!line) continue;
-        let msg; try { msg = JSON.parse(line); } catch { continue; }
-        try { this.#handle(s, msg); } catch (e) { this.emit('log', `worker ${s.worker || sid}: ${e.message}`); }
-      }
-    });
+    sock.setNoDelay(true); sock.setKeepAlive(true, 15_000);
+    this.policy.attach(sock, (line) => {
+      let msg; try { msg = JSON.parse(line); } catch { return; }
+      if (!validEnvelope(msg)) return;
+      try { this.#handle(s, msg); } catch (e) { this.emit('log', `worker ${s.worker || sid}: ${String(e.message).slice(0, 120)}`); }
+    }, { isAuthorized: () => s.authorized });
     sock.on('error', () => {});
-    sock.on('close', () => { this.sessions.delete(sid); this.emit('disconnect', s); });
+    sock.on('close', () => { this.policy.release(sock.remoteAddress); this.sessions.delete(sid); this.emit('disconnect', s); });
     this.emit('connect', s);
   }
 
@@ -125,7 +123,7 @@ export class StratumServer extends EventEmitter {
       case 'mining.authorize': {
         if (!s.subscribed) return this.#reply(s, m.id, false, ERR.NOSUB);
         const { address, worker } = parseUser(m.params?.[0]);
-        s.user = m.params?.[0]; s.address = address; s.worker = worker;
+        s.user = String(m.params?.[0] ?? '').slice(0, 128); s.address = address.slice(0, 64); s.worker = cleanWorker(worker);
         const d = parsePassword(m.params?.[1]);
         if (d) { s.fixedDiff = d; s.diff = d; }
         s.authorized = true;

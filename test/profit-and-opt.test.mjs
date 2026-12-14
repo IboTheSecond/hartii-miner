@@ -12,7 +12,7 @@ const fx = (f) => JSON.parse(readFileSync(new URL(`../src/fixtures/${f}`, import
 const ADDR = '0x00606Ee2fF3A26B20213906a41aa8CAfCB251237';
 
 test('production Hathor address is set to the verified mainnet P2PKH wallet', () => {
-  assert.equal(HARTII_HATHOR_ADDRESS, 'HS7GBbGjgXMgkqZ9Jhb8deSfNkuiv1QuQK');
+  assert.equal(HARTII_HATHOR_ADDRESS, 'HG4Frrn5xoZw93d3ZRoB6rfKnaqJoEiKz1');
   assert.match(HARTII_HATHOR_ADDRESS, /^H[1-9A-HJ-NP-Za-km-z]{33}$/);
 });
 

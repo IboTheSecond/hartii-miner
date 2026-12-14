@@ -113,7 +113,7 @@ test('tag helpers: 23 bytes, round trip, rejects bad addresses', () => {
 });
 
 test('payout list: groups blocks per Quai address, 10% share, QUAI at the given prices, no sending', async () => {
-  const A = 'HS7GBbGjgXMgkqZ9Jhb8deSfNkuiv1QuQK';
+  const A = 'HG4Frrn5xoZw93d3ZRoB6rfKnaqJoEiKz1';
   const hist = { has_next: false, history: [{ tx_id: 'b1', timestamp: 100, version: 3 }, { tx_id: 'b2', timestamp: 90, version: 3 }, { tx_id: 'b3', timestamp: 80, version: 3 }, { tx_id: 't1', timestamp: 70, version: 1 }] };
   const tx = (data) => ({ tx: { outputs: [{ value: 800, token_data: 0, decoded: { address: A } }], data: data ? data.toString('base64') : '' } });
   const f = async (url) => ({ ok: true, json: async () => (url.includes('/address/history') ? hist : url.endsWith('b3') ? tx(null) : tx(quaiTag(ADDR))) });

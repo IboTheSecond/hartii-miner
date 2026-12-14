@@ -13,6 +13,9 @@ import { HathorGuard } from './guard.mjs';
 import { ProofLog, QUAI_STATUS, quaiLinks, hathorLink } from './proofs.mjs';
 import { Notifier } from './notify.mjs';
 import { KawServer } from './kawpow/server.mjs';
+import { checkQuaiAddress } from './address.mjs';
+import { checkHathorAddress } from './hathor/address.mjs';
+import { isLoopback } from './security.mjs';
 import { buildKawJob, kawBlockHex } from './kawpow/jobs.mjs';
 
 const lane = () => ({ templates: 0, lastTemplateAt: 0, height: null, hits: 0, submitted: 0, accepted: 0, rejected: 0, errors: 0, last: 'nothing submitted yet', target: null });
@@ -25,13 +28,22 @@ export class MinerApp extends EventEmitter {
   constructor(cfg, { quai, hathor } = {}) {
     super();
     this.cfg = { ...DEFAULTS, hathorAddress: HARTII_HATHOR_ADDRESS, goal: null, dryRun: false, ...cfg };
+    // hathorPayout: 'hartii' (default) = pooled to Hartii's address, the miner earns 10% in QUAI; 'own' = rewards go to the miner's own Hathor address, no 10% payout.
+    // In 'hartii' mode any hathorAddress in the config is ignored on purpose (the on-chain address must be Hartii's, or nobody can pay the 10%).
+    this.cfg.hathorPayout = this.cfg.hathorPayout === 'own' ? 'own' : 'hartii';
+    if (this.cfg.hathorPayout === 'own') {
+      const h = checkHathorAddress(cfg.hathorAddress);
+      if (!h.ok) throw new Error(`hathorPayout "own" needs a valid hathorAddress: ${h.reason}`);
+    } else this.cfg.hathorAddress = HARTII_HATHOR_ADDRESS;
     if (!this.cfg.quaiAddress) throw new Error('quaiAddress is required');
+    if (!cfg.skipAddressCheck) { const a = checkQuaiAddress(this.cfg.quaiAddress); if (!a.ok) throw new Error(`quaiAddress ${this.cfg.quaiAddress}: ${a.reason}${a.suggestion ? `. Use ${a.suggestion}` : ''}`); }
+    const limits = { allow: this.cfg.allow ?? [], ...(this.cfg.limits || {}) };
     this.tag = quaiTag(this.cfg.quaiAddress);
     this.quai = quai || new QuaiClient({ rpc: this.cfg.quaiRpc });
     this.hathorClient = hathor || new HathorClient({ node: this.cfg.hathorNode });
-    this.sha = new StratumServer({ algo: 'sha256', host: this.cfg.host, port: this.cfg.port, en1Size: this.cfg.hathor ? 2 : 4, startDifficulty: this.cfg.startDifficulty, staleGraceMs: this.cfg.staleGraceMs });
-    this.scrypt = this.cfg.scrypt ? new StratumServer({ algo: 'scrypt', host: this.cfg.host, port: this.cfg.scryptPort, en1Size: 4, startDifficulty: Math.max(0.001, this.cfg.startDifficulty / 65536) }) : null;
-    this.kaw = this.cfg.kawpow ? new KawServer({ host: this.cfg.host, port: this.cfg.port === 0 ? 0 : this.cfg.kawpowPort, startDifficulty: this.cfg.kawpowStartDifficulty, staleGraceMs: this.cfg.staleGraceMs }) : null;
+    this.sha = new StratumServer({ algo: 'sha256', host: this.cfg.host, port: this.cfg.port, en1Size: this.cfg.hathor ? 2 : 4, startDifficulty: this.cfg.startDifficulty, staleGraceMs: this.cfg.staleGraceMs, limits });
+    this.scrypt = this.cfg.scrypt ? new StratumServer({ algo: 'scrypt', host: this.cfg.host, port: this.cfg.scryptPort, en1Size: 4, startDifficulty: Math.max(0.001, this.cfg.startDifficulty / 65536), limits }) : null;
+    this.kaw = this.cfg.kawpow ? new KawServer({ host: this.cfg.host, port: this.cfg.port === 0 ? 0 : this.cfg.kawpowPort, startDifficulty: this.cfg.kawpowStartDifficulty, staleGraceMs: this.cfg.staleGraceMs, limits }) : null;
     this.lanes = { quai: lane(), quaiScrypt: lane(), quaiKawpow: lane(), hathor: lane() };
     this.tpl = { sha: null, scrypt: null, kawpow: null, hathor: null }; this.jobSeq = 0; this.logs = []; this.timers = []; this.stopped = false; this.started = Date.now();
     this.hathorKey = ''; this.hathorAt = 0;
@@ -55,6 +67,7 @@ export class MinerApp extends EventEmitter {
   log(m) { const line = `${new Date().toISOString().slice(11, 19)} ${m}`; this.logs.push(line); if (this.logs.length > 12) this.logs.shift(); this.emit('log', line); }
 
   async start() {
+    if (!isLoopback(this.cfg.host) && !(this.cfg.allow || []).length) this.log(`WARNING: pool listens on ${this.cfg.host} with no allowlist: any computer that can reach this machine may connect. Use --allow 192.168.1.0/24 (your LAN) or --host 127.0.0.1.`);
     await this.sha.listen(); if (this.scrypt) await this.scrypt.listen(); if (this.kaw) await this.kaw.listen();
     this.log(`stratum SHA-256 on ${this.cfg.host}:${this.sha.port}${this.scrypt ? `, Scrypt on :${this.scrypt.port}` : ''}${this.kaw ? `, KawPoW (GPU, Quai only, no merge coin) on :${this.kaw.port}` : ''}`);
     const loop = (fn, ms) => { let busy = false; const run = async () => { if (busy || this.stopped) return; busy = true; try { await fn(); } catch (e) { this.log(`poll error: ${e.message}`); } busy = false; }; run(); this.timers.push(setInterval(run, ms)); return run; };

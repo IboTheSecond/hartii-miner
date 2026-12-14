@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // hartii-miner start | status | test | init
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { cpus } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { MinerApp } from './app.mjs';
 import { configPath, statusPath, proofsPath, guardPath, loadConfig, writeConfig, EXAMPLE_CONFIG, isQuaiAddress } from './config.mjs';
@@ -8,6 +11,8 @@ import { BANNER_LINE, HARTII_HATHOR_ADDRESS, HATHOR_MINER_SHARE_PERCENT, DEFAULT
 import { renderTable } from './ui.mjs';
 import { htrBalance } from './hathor/balance.mjs';
 import { selftest } from './selftest.mjs';
+import { checkQuaiAddress } from './address.mjs';
+import { checkHathorAddress } from './hathor/address.mjs';
 import { HathorGuard } from './guard.mjs';
 import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
 
@@ -24,6 +29,10 @@ options for start:
   --quai <0x address>      your Quai payout address
   --ws <wss://...>         optional Quai WebSocket URL for instant newHeads template refresh
   --port <n> --scrypt-port <n> --kawpow-port <n> --host <ip>
+  --hathor-payout <hartii|own> --hathor-address <H...>   hartii (default): pooled, you earn 10% in QUAI. own: Hathor blocks pay your own address, no 10%
+  --cpu-threads <n|auto>   also mine with this computer's CPU (default off; auto = every core; a CPU will not meet a real target, it only proves the pool works)
+  --allow <cidr,cidr>      only these miners may connect, e.g. 192.168.1.0/24 (strongly recommended with --host 0.0.0.0)
+  --max-conns <n>          total connection cap (default 2000, 64 per address)
   --goal <n|forever>       stop after n network submissions accepted by Quai/Hathor nodes (default forever)
   --no-hathor  --no-scrypt  --no-kawpow  --dry-run (never submit)  --plain (no screen redraw)`;
 
@@ -50,21 +59,38 @@ async function start() {
   if (args['kawpow-port']) cfg.kawpowPort = Number(args['kawpow-port']);
   if (args['no-kawpow']) cfg.kawpow = false;
   if (args.host) cfg.host = args.host;
+  if (args['hathor-payout']) cfg.hathorPayout = args['hathor-payout'];
+  if (args['hathor-address']) cfg.hathorAddress = args['hathor-address'];
+  if (cfg.hathorPayout && !['hartii', 'own'].includes(cfg.hathorPayout)) { console.error('hathorPayout must be "hartii" or "own"'); process.exit(2); }
+  if (cfg.hathorPayout === 'own') { const h = checkHathorAddress(cfg.hathorAddress); if (!h.ok) { console.error(`hathorPayout "own" needs a valid hathorAddress: ${h.reason}`); process.exit(2); } }
+  if (args.allow) cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
+  if (args['max-conns']) cfg.limits = { ...(cfg.limits || {}), maxConnections: Number(args['max-conns']) };
   if (args.ws) cfg.quaiWs = args.ws;
   if (args['no-hathor']) cfg.hathor = false;
   if (args['no-scrypt']) cfg.scrypt = false;
   if (args['dry-run']) cfg.dryRun = true;
   if (args.goal) cfg.goal = args.goal === 'forever' ? null : Number(args.goal);
   if (!cfg.quaiAddress) { console.error(`No Quai payout address. Run "hartii-miner init" and edit ${file}, or pass --quai 0x...`); process.exit(2); }
-  if (!isQuaiAddress(cfg.quaiAddress)) { console.error(`${cfg.quaiAddress} is not a Quai Cyprus-1 address (expected 0x00 followed by a byte below 0x80, 20 bytes).`); process.exit(2); }
+  const addr = checkQuaiAddress(cfg.quaiAddress);
+  if (!addr.ok) { console.error(`${cfg.quaiAddress}: ${addr.reason}.${addr.suggestion ? `\n  Use this spelling instead (the Quai RPC rejects other letter case): ${addr.suggestion}` : ''}`); process.exit(2); }
   if (cfg.hathor !== false) cfg.hathor = true;
   if (cfg.scrypt !== false) cfg.scrypt = true;
   if (cfg.kawpow !== false) cfg.kawpow = true;
 
-  console.log(`Hartii Miner 0.2.0 (MIT, open source, no pool fee)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${cfg.hathor ? BANNER_LINE : 'Hathor lane is OFF (Quai only).'}\n  Hathor payout address (Hartii, public): ${HARTII_HATHOR_ADDRESS}; blocks carry your Quai address as the on-chain tag so Hartii can pay your ${HATHOR_MINER_SHARE_PERCENT}%.`);
+  const own = cfg.hathorPayout === 'own';
+  const hathorLines = !cfg.hathor ? 'Hathor lane is OFF (Quai only).' : own ? `Hathor payout mode: OWN. Hathor blocks you find pay ${cfg.hathorAddress} directly (your own address; no ${HATHOR_MINER_SHARE_PERCENT}% payout from Hartii, you keep variance).` : `${BANNER_LINE}\n  Hathor payout mode: HARTII (pooled). Address (Hartii, public): ${HARTII_HATHOR_ADDRESS}; blocks carry your Quai address as the on-chain tag so Hartii can pay your ${HATHOR_MINER_SHARE_PERCENT}%.`;
+  console.log(`Hartii Miner 0.3.0 (MIT, open source, no pool fee)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${hathorLines}`);
   cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath();
   const app = new MinerApp(cfg);
   await app.start();
+  let cpu = null, cpuStop = false;
+  const cpuThreads = args['cpu-threads'] ?? cfg.cpuThreads;
+  if (cpuThreads) {
+    const n = cpuThreads === 'auto' ? cpus().length : Math.max(1, Math.min(cpus().length * 2, Number(cpuThreads) || 0));
+    if (!n) { console.error('--cpu-threads needs a number or auto'); process.exit(2); }
+    const launch = () => { cpu = spawn(process.execPath, [fileURLToPath(new URL('./miner.mjs', import.meta.url)), '--pool', `127.0.0.1:${app.sha.port}`, '--user', `${cfg.quaiAddress}.cpu`, '--pass', 'd=0.001', '--threads', String(n), '--minutes', '525600'], { stdio: 'ignore' }); cpu.on('exit', () => { if (!cpuStop) setTimeout(launch, 5000).unref(); }); };
+    launch(); app.log(`CPU lane: ${n} thread${n > 1 ? 's' : ''} mining into the local SHA-256 pool`);
+  }
   const tty = process.stdout.isTTY && !args.plain;
   let n = 0;
   const tick = () => {
@@ -74,7 +100,7 @@ async function start() {
     if (tty) process.stdout.write('\x1b[2J\x1b[H' + text + '\n'); else if (n++ % 10 === 0) console.log(text + '\n');
   };
   const t = setInterval(tick, 2000); tick();
-  const quit = async (why) => { clearInterval(t); console.log(`\nstopping (${why})`); await app.stop(); process.exit(0); };
+  const quit = async (why) => { clearInterval(t); cpuStop = true; cpu?.kill(); console.log(`\nstopping (${why})`); await app.stop(); process.exit(0); };
   app.on('goal', () => quit('goal reached'));
   process.on('SIGINT', () => quit('Ctrl+C'));
 }
