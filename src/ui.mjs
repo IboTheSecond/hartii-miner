@@ -28,7 +28,7 @@ export function renderTable(s, { balance } = {}) {
   out.push('');
   const e = s.est;
   out.push('Expected values (pure luck, not a promise; nothing here confirms any payment):');
-  out.push(`  Hathor: ${e.hathorBlocksPerDay == null ? 'no template yet' : `${e.hathorBlocksPerDay.toExponential(2)} blocks/day, ~${e.hathorHtrPerDay.toExponential(2)} HTR/day found; your ${HATHOR_MINER_SHARE_PERCENT}% is paid in QUAI by Hartii`}`);
+  out.push(`  Hathor: ${e.hathorBlocksPerDay == null ? 'no template yet' : `${e.hathorBlocksPerDay.toExponential(2)} blocks/day, ~${e.hathorHtrPerDay.toExponential(2)} HTR/day found; ${s.hathorPayout === 'own' ? 'blocks pay your own Hathor address' : `your ${HATHOR_MINER_SHARE_PERCENT}% is paid in QUAI by Hartii`}`}`);
   out.push(`  Quai:   ${e.quaiTargetHitsPerDay == null ? 'no template yet' : `${e.quaiTargetHitsPerDay.toExponential(2)} target-meeting shares/day (QUAI per share is decided by the network, not computed here)`}`);
   const eg = s.earnings;
   if (eg) {

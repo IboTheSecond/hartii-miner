@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { sha256d, rev } from './lib/btc.mjs';
-import { DEFAULTS, HARTII_HATHOR_ADDRESS } from './constants.mjs';
+import { DEFAULTS, HARTII_HATHOR_ADDRESS, HATHOR_MINER_SHARE_PERCENT } from './constants.mjs';
 import { QuaiClient } from './quai/client.mjs';
 import { QuaiWsTrigger } from './quai/ws-trigger.mjs';
 import { HathorClient, quaiTag } from './hathor/client.mjs';
@@ -54,7 +54,7 @@ export class MinerApp extends EventEmitter {
     this.tpl = { sha: null, scrypt: null, kawpow: null, hathor: null }; this.jobSeq = 0; this.logs = []; this.timers = []; this.stopped = false; this.started = Date.now();
     this.hathorKey = ''; this.hathorAt = 0;
     this.proofs = new ProofLog(this.cfg.proofsFile ?? null);
-    this.notifier = new Notifier({ command: this.cfg.notify?.command ?? null, minGapMs: this.cfg.notifyMinGapMs ?? 60_000 });
+    this.notifier = new Notifier({ command: this.cfg.notify?.command ?? null, minGapMs: this.cfg.notifyMinGapMs ?? 60_000, onError: (e) => this.log(`notify.command failed: ${e.message}`) });
     this.guard = new HathorGuard({ file: this.cfg.guardFile ?? null, mode: this.cfg.hathorGuard ?? 'ab', proveAfter: this.cfg.guardProveAfter ?? 3, onEvent: (e) => this.#guardEvent(e) });
     this.wsTrigger = null; this.pollKaw = null;
     // public prices are read only when asked for (cfg.prices, on in the CLI); tests and offline runs make no price request
@@ -174,7 +174,7 @@ export class MinerApp extends EventEmitter {
       l.accepted++;
       const status = res?.status == null ? null : Number(res.status);
       const sname = QUAI_STATUS[status] ?? 'unknown';
-      l.last = `node accepted the submission (status ${sname}, hash ${res?.hash ?? '?'}); payment is not confirmed by this client`;
+      l.last = res?.duplicate ? 'node already had this submission (our first attempt got through, only its answer was lost); payment is not confirmed by this client' : `node accepted the submission (status ${sname}, hash ${res?.hash ?? '?'}); payment is not confirmed by this client`;
       const links = quaiLinks({ hash: res?.hash, address: this.cfg.quaiAddress });
       this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: res?.hash ?? null, number: res?.number ?? null, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, address: this.cfg.quaiAddress, links });
       this.notifier.push({ title: `Quai ${kind} ${status === 2 ? 'BLOCK' : 'workshare'} accepted`, body: `height ${job.quaiHeight ?? job.height} status ${sname} (node accepted; payment not confirmed)\n${links.join('\n')}`, tag: status === 2 ? 'tada,tada' : 'tada' });
@@ -229,7 +229,8 @@ export class MinerApp extends EventEmitter {
       shares: { accepted: this.sha.totals.accepted + (this.scrypt?.totals.accepted ?? 0) + (this.kaw?.totals.accepted ?? 0), rejected: this.sha.totals.rejected + (this.scrypt?.totals.rejected ?? 0) + (this.kaw?.totals.rejected ?? 0), staleAccepted: this.sha.totals.staleAccepted + (this.scrypt?.totals.staleAccepted ?? 0) + (this.kaw?.totals.staleAccepted ?? 0), reasons: { ...this.sha.totals.reasons } },
       lanes: this.lanes, hathorJob: this.sha.current ? { active: this.sha.current.hathorActive, skip: this.sha.current.hathorSkipReason } : null, est, guard: this.guard.toJSON(), goal: this.cfg.goal, networkAccepted: this.accepted(), logs: this.logs.slice(-6) };
     const px = this.prices?.peek() ?? null;
-    snap.earnings = estimateEarnings(snap, { quaiEur: px?.quaiEur ?? null, htrEur: px?.htrEur ?? null, workshareReward: this.workshareReward });
+    snap.hathorPayout = this.cfg.hathorPayout;
+    snap.earnings = estimateEarnings(snap, { quaiEur: px?.quaiEur ?? null, htrEur: px?.htrEur ?? null, workshareReward: this.workshareReward, hathorSharePct: this.cfg.hathorPayout === 'own' ? 100 : HATHOR_MINER_SHARE_PERCENT });
     return snap;
   }
 }

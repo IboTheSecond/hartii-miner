@@ -44,7 +44,7 @@ export class KawServer extends EventEmitter {
     const refusal = this.policy.admit(sock.remoteAddress);
     if (refusal) { this.emit('log', `refused ${normIp(sock.remoteAddress)}: ${refusal}`); return sock.destroy(); }
     const sid = this.nextSid++;
-    const s = { sid, sock, en1: randomBytes(1).toString('hex'), subscribed: false, authorized: false, user: '', address: '', worker: '', fixedDiff: null, diff: this.startDifficulty, prevDiff: null, sentTarget: null,
+    const s = { sid, sock, en1: this.#freeEn1(), subscribed: false, authorized: false, user: '', address: '', worker: '', fixedDiff: null, diff: this.startDifficulty, prevDiff: null, sentTarget: null,
       accepted: 0, rejected: 0, lastShare: 0, vdStart: this.now(), vdCredit: 0, vdShares: 0, window: [], remote: sock.remoteAddress };
     this.sessions.set(sid, s); sock.setNoDelay(true);
     this.policy.attach(sock, (line) => {
@@ -55,7 +55,9 @@ export class KawServer extends EventEmitter {
     sock.on('error', () => {}); sock.on('close', () => { this.policy.release(sock.remoteAddress); this.sessions.delete(sid); this.emit('disconnect', s); });
     this.emit('connect', s);
   }
-  #send(s, o) { if (!s.sock.destroyed) s.sock.write(JSON.stringify(o) + '\n'); }
+  #send(s, o) { if (s.sock.destroyed) return; if (s.sock.writableLength > (1 << 20)) { this.emit('log', `dropped ${s.worker || s.sid}: not reading its socket`); return s.sock.destroy(); } s.sock.write(JSON.stringify(o) + '\n'); }
+  /** One unused extranonce byte per live session: two GPU rigs with the same byte would search the same nonces and every share of one would be a duplicate. */
+  #freeEn1() { const used = new Set([...this.sessions.values()].map((x) => x.en1)); const start = randomBytes(1)[0]; for (let i = 0; i < 256; i++) { const h = ((start + i) & 255).toString(16).padStart(2, '0'); if (!used.has(h)) return h; } return randomBytes(1).toString('hex'); }
   #reply(s, id, result, error = null) { this.#send(s, { id, result, error }); }
 
   #handle(s, m) {
@@ -64,7 +66,7 @@ export class KawServer extends EventEmitter {
       case 'mining.extranonce.subscribe': return this.#reply(s, m.id, true);
       case 'mining.authorize': {
         const { address, worker } = parseUser(m.params?.[0]); s.user = String(m.params?.[0] ?? '').slice(0, 128); s.address = address.slice(0, 64); s.worker = cleanWorker(worker);
-        const d = parsePassword(m.params?.[1]); if (d) { s.fixedDiff = d; s.diff = d; }
+        const d = parsePassword(m.params?.[1]); if (d) { s.fixedDiff = Math.min(this.maxDifficulty, Math.max(1e-6, d)); s.diff = s.fixedDiff; }
         s.authorized = true; this.#reply(s, m.id, true); this.emit('authorize', s);
         if (this.current) this.#sendJob(s, true); return;
       }

@@ -36,7 +36,7 @@ export async function fetchWorkshareReward(quai) {
  * snap: MinerApp snapshot. Returns per-lane estimates in QUAI and EUR plus the measured loss rates.
  * Hathor: the miner gets HATHOR_MINER_SHARE_PERCENT of the HTR value, paid in QUAI by Hartii, only for blocks this miner's hash found.
  */
-export function estimateEarnings(snap, { quaiEur = null, htrEur = null, workshareReward = null } = {}) {
+export function estimateEarnings(snap, { quaiEur = null, htrEur = null, workshareReward = null, hathorSharePct = HATHOR_MINER_SHARE_PERCENT } = {}) {
   const eur = (q) => (q != null && quaiEur ? q * quaiEur : null);
   const lane = (name, rate, targetHex) => {
     const hashes = targetToHashes(targetHex);
@@ -46,9 +46,9 @@ export function estimateEarnings(snap, { quaiEur = null, htrEur = null, workshar
   };
   const lanes = [lane('SHA-256 (Quai workshares)', snap.shaHashrate, snap.lanes.quai.target), lane('Scrypt (Quai workshares)', snap.scryptHashrate, snap.lanes.quaiScrypt?.target), lane('KawPoW (Quai workshares)', snap.kawpowHashrate, snap.lanes.quaiKawpow?.target)];
   const htrDay = snap.est?.hathorHtrPerDay ?? null;
-  let hathor = { lane: 'Hathor merge (your 10% in QUAI)', hashrate: snap.shaHashrate, htrPerDay: htrDay, quaiPerDay: null, eurPerDay: null };
+  let hathor = { lane: hathorSharePct >= 100 ? 'Hathor merge (paid to your own address)' : `Hathor merge (your ${hathorSharePct}% in QUAI)`, hashrate: snap.shaHashrate, htrPerDay: htrDay, quaiPerDay: null, eurPerDay: null };
   if (htrDay != null && htrEur) {
-    const eurDay = htrDay * htrEur * HATHOR_MINER_SHARE_PERCENT / 100;
+    const eurDay = htrDay * htrEur * hathorSharePct / 100;
     hathor = { ...hathor, eurPerDay: eurDay, quaiPerDay: quaiEur ? eurDay / quaiEur : null };
   }
   const all = [...lanes, hathor];

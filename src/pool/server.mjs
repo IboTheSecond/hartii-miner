@@ -11,6 +11,9 @@ export const ERR = {
   LOW: [23, 'Low difficulty share'], UNAUTH: [24, 'Unauthorized worker'], NOSUB: [25, 'Not subscribed'],
 };
 const VERSION_MASK = 0x1fffe000; // BIP320
+export const MAX_SEEN_PER_JOB = 200_000;   // duplicate-detection memory per job; a legitimate miner submits a few shares a minute
+export const MAX_WRITE_BACKLOG = 1 << 20;
+export const MIN_FIXED_DIFF = 1e-6;             // below the vardiff floor on purpose (test rigs and the CPU lane use tiny fixed difficulties), but never 0 or negative
 
 export function parsePassword(pw) {
   const m = /(?:^|[,;\s])d=([0-9.]+(?:e-?\d+)?)/i.exec(typeof pw === 'string' ? pw.slice(0, 128) : '');
@@ -39,6 +42,7 @@ export class StratumServer extends EventEmitter {
     super();
     this.policy = new ConnPolicy({ now, ...limits });
     Object.assign(this, { algo, diff1Bits: algo === 'scrypt' ? 240 : 224, hashesPerDiff: algo === 'scrypt' ? 2 ** 16 : 2 ** 32, host, port, en1Size, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, staleGraceMs, ntimeSlackSec, now });
+    this.startDifficulty = Math.min(maxDifficulty, Math.max(MIN_FIXED_DIFF, Number(startDifficulty) || minDifficulty)); // a config value of 0 or NaN must not mean 'accept everything'
     this.sessions = new Map(); this.jobs = new Map(); this.current = null;
     this.nextSid = 1; this.server = null;
     this.totals = { accepted: 0, rejected: 0, staleAccepted: 0, reasons: {}, started: Date.now() };
@@ -96,7 +100,11 @@ export class StratumServer extends EventEmitter {
     this.emit('connect', s);
   }
 
-  #send(s, obj) { if (!s.sock.destroyed) s.sock.write(JSON.stringify(obj) + '\n'); }
+  #send(s, obj) {
+    if (s.sock.destroyed) return;
+    if (s.sock.writableLength > MAX_WRITE_BACKLOG) { this.emit('log', `dropped ${s.worker || s.sid}: not reading its socket`); return s.sock.destroy(); } // a client that never reads must not grow our memory without bound
+    s.sock.write(JSON.stringify(obj) + '\n');
+  }
   #reply(s, id, result, error = null) { this.#send(s, { id, result, error }); }
 
   #handle(s, m) {
@@ -125,7 +133,7 @@ export class StratumServer extends EventEmitter {
         const { address, worker } = parseUser(m.params?.[0]);
         s.user = String(m.params?.[0] ?? '').slice(0, 128); s.address = address.slice(0, 64); s.worker = cleanWorker(worker);
         const d = parsePassword(m.params?.[1]);
-        if (d) { s.fixedDiff = d; s.diff = d; }
+        if (d) { s.fixedDiff = Math.min(this.maxDifficulty, Math.max(MIN_FIXED_DIFF, d)); s.diff = s.fixedDiff; } // d=1e308 or d=1e-300 from a miner must not break the share maths
         s.authorized = true;
         this.#reply(s, m.id, true);
         this.emit('authorize', s);
@@ -162,9 +170,11 @@ export class StratumServer extends EventEmitter {
     if (!hexOk(en2, job.en2Size * 2) || !hexOk(ntimeHex, 8) || !hexOk(nonceHex, 8)) return this.#reject(s, m.id, ERR.OTHER, 'malformed submit');
     const ntime = parseInt(ntimeHex, 16), nonce = parseInt(nonceHex, 16);
     if (ntime < job.mintime || ntime > Math.max(job.ntime, Math.floor(this.now() / 1000)) + this.ntimeSlackSec) return this.#reject(s, m.id, ERR.OTHER, 'ntime out of range');
-    const versionBits = vbHex != null && hexOk(vbHex, 8) ? parseInt(vbHex, 16) >>> 0 : null;
+    // only the negotiated mask bits can change the header: normalise them so bits outside the mask cannot turn one share into many "different" ones
+    const versionBits = s.versionMask && vbHex != null && hexOk(vbHex, 8) ? (parseInt(vbHex, 16) & s.versionMask) >>> 0 : null;
     const key = `${s.en1}:${en2.toLowerCase()}:${ntime}:${nonce}:${versionBits}`;
     if (job.seen.has(key)) return this.#reject(s, m.id, ERR.DUP);
+    if (job.seen.size >= MAX_SEEN_PER_JOB) return this.#reject(s, m.id, ERR.OTHER, 'too many shares for this job');
     job.seen.add(key);
 
     const r = checkShare(job, { en1: s.en1, en2: en2.toLowerCase(), ntime, nonce, versionBits }, s.versionMask, this.algo);
@@ -193,6 +203,7 @@ export class StratumServer extends EventEmitter {
     s.vdShares++;
     const el = this.now() - s.vdStart;
     if (s.vdShares < 3 && el < this.vardiffRetargetMs) return;
+    if (el < 1000) return; // a burst of buffered shares after a reconnect says nothing about the hashrate (and would read as infinite)
     this.#retarget(s, el);
   }
   #retarget(s, el) {

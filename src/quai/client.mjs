@@ -4,6 +4,7 @@ import { DEFAULTS } from '../constants.mjs';
 import { varint } from '../lib/btc.mjs';
 import { Upstream } from '../lib/upstream.mjs';
 
+const ALREADY_KNOWN = /already (known|exists)|known block|ErrKnown|duplicate/i;
 export const SUBMIT_METHOD = { sha: 'quai_submitShaBlock', scrypt: 'quai_submitScryptBlock', kawpow: 'quai_submitKawpowBlock' };
 
 export class QuaiClient {
@@ -38,6 +39,11 @@ export class QuaiClient {
   async submit(powType, blockHex, endpoint = null) {
     const url = endpoint || this.up.preferred, method = SUBMIT_METHOD[powType];
     try { return await this.#post(url, method, [blockHex]); }
-    catch (e) { if (e.fatal) throw e; this.up.fail(url); await new Promise((r) => setTimeout(r, 100)); return this.#post(url, method, [blockHex]); }
+    catch (e) {
+      if (e.fatal) throw e;
+      this.up.fail(url); await new Promise((r) => setTimeout(r, 100));
+      // The first request may have reached the node and only its answer was lost. The node then says "already known": that is the first attempt's success, not a rejection.
+      try { return await this.#post(url, method, [blockHex]); } catch (e2) { if (e2.fatal && ALREADY_KNOWN.test(e2.message)) return { duplicate: true, hash: null, status: null }; throw e2; }
+    }
   }
 }
