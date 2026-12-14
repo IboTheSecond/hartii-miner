@@ -61,7 +61,7 @@ test('GPU lane end to end: subscribe/authorize/set_target/notify; a share meetin
   const tpl = fx('quai-kawpow-template.json').result; tpl.target = 'ff'.repeat(32); // every hash meets the chain target
   const calls = [];
   const quai = new QuaiClient({ rpc: 'http://node-a', fetchImpl: async (url, o) => { const b = JSON.parse(o.body); calls.push({ url, ...b }); return { ok: true, json: async () => ({ result: b.method === 'quai_getBlockTemplate' ? structuredClone(b.params[0].rules[0] === 'kawpow' ? tpl : fx('quai-sha-template.json').result) : { hash: '0x' + '22'.repeat(32), status: '0x0', number: '0x10' } }) }; } });
-  const app = new MinerApp({ quaiAddress: ADDR, host: '127.0.0.1', port: 0, scrypt: false, hathor: false, kawpow: true, startDifficulty: 1, quaiPollMs: 50, hathorPollMs: 60000, hathorGuard: 'off' }, { quai, hathor: new HathorClient({ fetchImpl: async () => { throw new Error('unused'); } }) });
+  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, hathor: false, kawpow: true, startDifficulty: 1, quaiPollMs: 50, hathorPollMs: 60000, hathorGuard: 'off' }, { quai, hathor: new HathorClient({ fetchImpl: async () => { throw new Error('unused'); } }) });
   after(() => app.stop());
   await app.start();
   assert.equal(calls.filter((c) => c.method === 'quai_getBlockTemplate' && c.params[0].rules[0] === 'kawpow').length, 0, 'no template polling while no GPU is connected');

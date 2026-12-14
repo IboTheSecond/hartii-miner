@@ -14,3 +14,11 @@ export function checkHathorAddress(a) {
   if (!sha256d(raw.subarray(0, 21)).subarray(0, 4).equals(raw.subarray(21))) return { ok: false, reason: 'checksum mismatch (typo?)' };
   return { ok: true, address: s, kind: raw[0] === 0x28 ? 'P2PKH' : 'P2SH' };
 }
+
+/** The output script a Hathor node must put in a block reward for this address (P2PKH: 76a914<hash160>88ac, P2SH: a914<hash160>87), or null for an invalid address. */
+export function addressScript(a) {
+  const c = checkHathorAddress(a); if (!c.ok) return null;
+  let n = 0n; for (const ch of c.address) n = n * 58n + BigInt(ALPHA.indexOf(ch));
+  const raw = Buffer.from(n.toString(16).padStart(50, '0'), 'hex'), h = raw.subarray(1, 21);
+  return c.kind === 'P2PKH' ? Buffer.concat([Buffer.from([0x76, 0xa9, 0x14]), h, Buffer.from([0x88, 0xac])]) : Buffer.concat([Buffer.from([0xa9, 0x14]), h, Buffer.from([0x87])]);
+}

@@ -1,4 +1,5 @@
 import { HATHOR_MINER_SHARE_PERCENT } from './constants.mjs';
+import { printable } from './security.mjs';
 
 export function fmtHash(h) {
   if (!h) return '0 H/s';
@@ -23,7 +24,7 @@ export function renderTable(s, { balance } = {}) {
   const lane = (name, l, extra = '') => out.push(`${pad(name, 14)}height ${pad(l.height ?? '-', 9)}template ${pad(ago(l.lastTemplateAt, now), 10)}target hits ${pad(l.hits, 4)}submitted ${pad(l.submitted, 4)}accepted ${pad(l.accepted, 4)}rejected ${pad(l.rejected, 4)}${extra}`);
   lane('Quai SHA', L.quai); if (s.ports.scrypt) lane('Quai Scrypt', L.quaiScrypt); if (s.ports.kawpow) lane('Quai KawPoW', L.quaiKawpow, '(Quai only: no merge coin exists for KawPoW)');
   lane('Hathor', L.hathor, s.hathorJob && !s.hathorJob.active && s.hathorJob.skip ? `(off this job: ${s.hathorJob.skip})` : '');
-  out.push(`last Quai:   ${L.quai.last}`); out.push(`last Hathor: ${L.hathor.last}`);
+  out.push(`last Quai:   ${printable(L.quai.last)}`); out.push(`last Hathor: ${printable(L.hathor.last)}`);
   out.push('');
   const e = s.est;
   out.push('Expected values (pure luck, not a promise; nothing here confirms any payment):');
@@ -38,6 +39,6 @@ export function renderTable(s, { balance } = {}) {
     out.push(`  measured: ${eg.rejectPct == null ? 'no shares yet' : `${eg.rejectPct.toFixed(2)}% shares rejected, ${(eg.staleAcceptedPct ?? 0).toFixed(2)}% accepted inside the stale grace`}${eg.networkRejectPct == null ? '' : `; ${eg.networkRejectPct.toFixed(0)}% of network submits refused`}`);
   }
   if (balance) out.push(`  Hartii Hathor address ${balance.address}: ${balance.htr.toFixed(2)} HTR (public explorer, read-only)`);
-  if (s.logs?.length) { out.push(''); out.push(...s.logs); }
+  if (s.logs?.length) { out.push(''); out.push(...s.logs.map((l) => printable(l))); }
   return out.join('\n');
 }

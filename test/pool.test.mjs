@@ -33,7 +33,7 @@ function rpcClient(conn, port) {
 }
 
 test('stratum framing end to end: subscribe, authorize, set_difficulty, notify, submit errors', async () => {
-  const app = new MinerApp({ quaiAddress: ADDR, host: '127.0.0.1', port: 0, scrypt: false, dryRun: true, hathorGuard: 'off', startDifficulty: 1, quaiPollMs: 60000, hathorPollMs: 60000 }, fixtureClients());
+  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, dryRun: true, hathorGuard: 'off', startDifficulty: 1, quaiPollMs: 60000, hathorPollMs: 60000 }, fixtureClients());
   await app.start(); await new Promise((r) => setTimeout(r, 300));
   const c = await rpcClient(null, app.sha.port);
   c.send({ id: 1, method: 'mining.subscribe', params: ['t'] });
@@ -66,11 +66,11 @@ test('CPU miner against the local pool: shares accepted, none submitted upstream
 
 test('Quai target hit: block bytes sent to quai_submitShaBlock, honest log, no payment claim; Hathor block passes hathor-core rules', async () => {
   const sha = fx('quai-sha-template.json').result; sha.target = 'ff'.repeat(32); // every hash qualifies
-  const hraw = fx('hathor-template.json'); hraw.weight = 1;
+  const hraw = fx('hathor-template.json'); hraw.weight = 0; // target 2^256: every hash is a Hathor hit (weight 1 was a coin flip that depended on the fixture bytes)
   const calls = { quai: [], hathor: [] };
   const quai = new QuaiClient({ fetchImpl: async (url, o) => { const b = JSON.parse(o.body); calls.quai.push(b); return { ok: true, json: async () => ({ result: b.method === 'quai_getBlockTemplate' ? sha : { hash: '0x' + '11'.repeat(32), status: '0x1' } }) }; } });
   const hathor = new HathorClient({ fetchImpl: async (url, o) => { if (o?.method === 'POST') { calls.hathor.push(JSON.parse(o.body)); return { ok: true, text: async () => '{"result":true}' }; } return { ok: true, json: async () => structuredClone(hraw) }; } });
-  const app = new MinerApp({ quaiAddress: ADDR, host: '127.0.0.1', port: 0, scrypt: false, hathorGuard: 'off', startDifficulty: 1, quaiPollMs: 60000, hathorPollMs: 60000 }, { quai, hathor });
+  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, hathorGuard: 'off', startDifficulty: 1, quaiPollMs: 60000, hathorPollMs: 60000 }, { quai, hathor });
   await app.start(); await new Promise((r) => setTimeout(r, 300));
   assert.equal(calls.quai[0].params[0].rules[0], 'sha', 'powType goes inside rules'); assert.equal(calls.quai[0].params[0].coinbase, ADDR);
   const c = await rpcClient(null, app.sha.port);
@@ -94,7 +94,7 @@ test('dryRun never submits even when the target is met', async () => {
   const sha = fx('quai-sha-template.json').result; sha.target = 'ff'.repeat(32);
   let submits = 0;
   const quai = new QuaiClient({ fetchImpl: async (u, o) => { const b = JSON.parse(o.body); if (b.method !== 'quai_getBlockTemplate') submits++; return { ok: true, json: async () => ({ result: sha }) }; } });
-  const app = new MinerApp({ quaiAddress: ADDR, host: '127.0.0.1', port: 0, scrypt: false, hathor: false, dryRun: true, startDifficulty: 1, quaiPollMs: 60000 }, { quai });
+  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, hathor: false, dryRun: true, startDifficulty: 1, quaiPollMs: 60000 }, { quai });
   await app.start(); await new Promise((r) => setTimeout(r, 200));
   const c = await rpcClient(null, app.sha.port);
   c.send({ id: 1, method: 'mining.subscribe', params: [] }); const sub = await c.next((m) => m.id === 1);

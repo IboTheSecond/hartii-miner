@@ -1,6 +1,7 @@
 // Quai address handling. The Quai RPC rejects addresses whose letter case is not the EIP-55 style checksum ("could not coalesce error"),
 // so a lowercase paste would silently produce a miner that never gets a template. We check it up front and offer the fixed spelling.
 import { keccak256 } from './lib/keccak.mjs';
+import { DEFAULT_TEST_QUAI_ADDRESS } from './constants.mjs';
 
 export const toChecksum = (addr) => {
   const lower = String(addr).replace(/^0x/i, '').toLowerCase();
@@ -19,3 +20,6 @@ export function checkQuaiAddress(a) {
   if (s !== good) return { ok: false, reason: /[A-F]/.test(s.slice(2)) && /[a-f]/.test(s.slice(2)) ? 'mixed-case but the checksum does not match (typo?)' : 'the Quai RPC needs the checksummed spelling', suggestion: good };
   return { ok: true, address: good };
 }
+
+/** True when `a` is Hartii's public test/treasury address (any letter case). A miner must never be pointed at it by default. */
+export const isTestPayee = (a) => String(a || '').trim().toLowerCase() === DEFAULT_TEST_QUAI_ADDRESS.toLowerCase();

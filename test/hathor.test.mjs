@@ -21,8 +21,8 @@ test('hathor output value encoding follows hathorlib (4 bytes <= 2^31-1, else 8 
 test('template parse: funds and graph layout of the live Hathor merge-mined template', () => {
   const t = parseTemplate(hathorRaw());
   const funds = fundsStruct(t), graph = graphStruct(t);
-  // signal_bits, version 3, one output (value 800 = 0x320), token_data 0, empty script
-  assert.equal(funds.toString('hex'), '0003' + '01' + '00000320' + '00' + '0000');
+  // signal_bits, version 3, one output (value 800 = 0x320), token_data 0, P2PKH script of the pinned Hartii address
+  assert.equal(funds.toString('hex'), '0003' + '01' + '00000320' + '00' + '0019' + '76a914689c442437fbb5eff3267b63ee6e3501cf8b0fe988ac');
   assert.equal(graph.length, 8 + 4 + 1 + 3 * 32 + 1);
   assert.equal(graph.readDoubleBE(0), t.weight);
   assert.equal(baseHash(t).length, 32);

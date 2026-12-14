@@ -80,3 +80,24 @@ export function validEnvelope(m) {
   if (m.params && m.params.length > 16) return false;
   return true;
 }
+
+// --- output and endpoint safety ---
+/** Replace control characters (ANSI escapes, CR, BEL, ...) so text from a remote node or miner cannot rewrite the user's terminal. Keeps \n only when asked. */
+export const printable = (s, { newlines = false } = {}) => String(s ?? '').replace(newlines ? /[\x00-\x09\x0b-\x1f\x7f-\x9f]/g : /[\x00-\x1f\x7f-\x9f]/g, '?');
+
+const PRIVATE_HOST = /^(localhost|\[?::1\]?|127(\.\d{1,3}){3}|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|169\.254(\.\d{1,3}){2}|[^.]+\.local)$/i;
+/**
+ * A node endpoint decides which address a block pays. Plain http over the internet lets anyone on the path swap the payee, so http is
+ * accepted only for loopback and private-network hosts (a go-quai node on your LAN); everything else must be https (wss for websockets).
+ * @returns {string|null} a reason when the URL is unsafe, otherwise null
+ */
+export function unsafeEndpoint(url, { ws = false } = {}) {
+  let u; try { u = new URL(String(url)); } catch { return `"${printable(url).slice(0, 80)}" is not a valid URL`; }
+  const secure = ws ? 'wss:' : 'https:', plain = ws ? 'ws:' : 'http:';
+  if (u.protocol === secure) return null;
+  if (u.protocol === plain) return PRIVATE_HOST.test(u.hostname) ? null : `${u.protocol}//${u.hostname} is plain text over the internet: anyone on the path could change the payout address. Use ${secure}//`;
+  return `${u.protocol} is not supported (use ${secure}//)`;
+}
+export function assertSafeEndpoints(list, what, opts) {
+  for (const u of [].concat(list ?? [])) { const why = unsafeEndpoint(u, opts); if (why) throw new Error(`${what}: ${why}`); }
+}

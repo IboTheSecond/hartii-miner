@@ -13,10 +13,10 @@ import { HathorGuard } from './guard.mjs';
 import { ProofLog, QUAI_STATUS, quaiLinks, hathorLink } from './proofs.mjs';
 import { Notifier } from './notify.mjs';
 import { KawServer } from './kawpow/server.mjs';
-import { checkQuaiAddress } from './address.mjs';
+import { checkQuaiAddress, isTestPayee } from './address.mjs';
 import { checkHathorAddress } from './hathor/address.mjs';
 import { PriceFeed, estimateEarnings, fetchWorkshareReward } from './earnings.mjs';
-import { isLoopback } from './security.mjs';
+import { isLoopback, printable, assertSafeEndpoints } from './security.mjs';
 import { buildKawJob, kawBlockHex } from './kawpow/jobs.mjs';
 
 const lane = () => ({ templates: 0, lastTemplateAt: 0, height: null, hits: 0, submitted: 0, accepted: 0, rejected: 0, errors: 0, last: 'nothing submitted yet', target: null });
@@ -38,6 +38,11 @@ export class MinerApp extends EventEmitter {
     } else this.cfg.hathorAddress = HARTII_HATHOR_ADDRESS;
     if (!this.cfg.quaiAddress) throw new Error('quaiAddress is required');
     if (!cfg.skipAddressCheck) { const a = checkQuaiAddress(this.cfg.quaiAddress); if (!a.ok) throw new Error(`quaiAddress ${this.cfg.quaiAddress}: ${a.reason}${a.suggestion ? `. Use ${a.suggestion}` : ''}`); }
+    // Hartii's public test address is for offline self-tests only: a real run that pays it would hand the miner's Quai income to Hartii.
+    if (isTestPayee(this.cfg.quaiAddress) && !this.cfg.dryRun && !this.cfg.allowTestAddress) throw new Error(`quaiAddress ${this.cfg.quaiAddress} is Hartii's public test address: every Quai reward would go to Hartii, not to you. Set your own address (config.json or --quai)`);
+    if (!quai) assertSafeEndpoints(this.cfg.quaiRpc, 'quaiRpc');
+    if (!hathor) assertSafeEndpoints(this.cfg.hathorNode, 'hathorNode');
+    if (this.cfg.quaiWs) assertSafeEndpoints(this.cfg.quaiWs, 'quaiWs', { ws: true });
     const limits = { allow: this.cfg.allow ?? [], ...(this.cfg.limits || {}) };
     this.tag = quaiTag(this.cfg.quaiAddress);
     this.quai = quai || new QuaiClient({ rpc: this.cfg.quaiRpc });
@@ -67,7 +72,7 @@ export class MinerApp extends EventEmitter {
     }
   }
 
-  log(m) { const line = `${new Date().toISOString().slice(11, 19)} ${m}`; this.logs.push(line); if (this.logs.length > 12) this.logs.shift(); this.emit('log', line); }
+  log(m) { const line = `${new Date().toISOString().slice(11, 19)} ${printable(m)}`; this.logs.push(line); if (this.logs.length > 12) this.logs.shift(); this.emit('log', line); }
 
   async start() {
     if (!isLoopback(this.cfg.host) && !(this.cfg.allow || []).length) this.log(`WARNING: pool listens on ${this.cfg.host} with no allowlist: any computer that can reach this machine may connect. Use --allow 192.168.1.0/24 (your LAN) or --host 127.0.0.1.`);

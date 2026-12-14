@@ -36,7 +36,7 @@ test('doctor: reports a bad address with the fix, an old Node, a dead template a
   const tpl = fx('quai-sha-template.json');
   const good = { getTemplate: async () => Object.defineProperty({ ...tpl, curtime: Math.floor(Date.now() / 1000) }, 'endpoint', { value: 'http://node' }) };
   const hathor = { getTemplate: async () => ({ endpoint: 'http://h', height: 5, parents: [1, 2, 3] }) };
-  const cfg = { ...DEFAULTS, host: '127.0.0.1', quaiAddress: ADDR, hathorAddress: 'HG4Frrn5xoZw93d3ZRoB6rfKnaqJoEiKz1', scrypt: false, kawpow: false };
+  const cfg = { ...DEFAULTS, host: '127.0.0.1', quaiAddress: ADDR, allowTestAddress: true, hathorAddress: 'HG4Frrn5xoZw93d3ZRoB6rfKnaqJoEiKz1', scrypt: false, kawpow: false };
   const ok = await runDoctor(cfg, { quai: good, hathor, portProbe: async () => null });
   assert.equal(ok.ok, true, renderDoctor(ok)); assert.ok(ok.checks.some((c) => c.name === 'Quai SHA-256 template' && c.status === 'ok'));
   const bad = await runDoctor({ ...cfg, quaiAddress: ADDR.toLowerCase() }, { quai: good, hathor, portProbe: async () => null });

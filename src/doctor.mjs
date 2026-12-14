@@ -2,12 +2,12 @@
 import net from 'node:net';
 import { existsSync, mkdirSync, accessSync, constants as fsc } from 'node:fs';
 import { cpus } from 'node:os';
-import { checkQuaiAddress } from './address.mjs';
+import { checkQuaiAddress, isTestPayee } from './address.mjs';
 import { quaiTag } from './hathor/client.mjs';
 import { QuaiClient } from './quai/client.mjs';
 import { HathorClient } from './hathor/client.mjs';
 import { targetToHashes } from './earnings.mjs';
-import { isLoopback } from './security.mjs';
+import { isLoopback, unsafeEndpoint } from './security.mjs';
 
 const portFree = (host, port) => new Promise((res) => { const s = net.createServer(); s.once('error', (e) => res(e.code || 'error')); s.listen(port, host, () => s.close(() => res(null))); });
 const ms = async (fn) => { const t = Date.now(); const v = await fn(); return [v, Date.now() - t]; };
@@ -21,6 +21,8 @@ export async function runDoctor(cfg, { quai = new QuaiClient({ rpc: cfg.quaiRpc 
 
   const a = checkQuaiAddress(cfg.quaiAddress);
   add('Quai address', a.ok ? 'ok' : 'fail', a.ok ? a.address : `${a.reason}${a.suggestion ? `. Use ${a.suggestion}` : ''}`);
+  if (a.ok && isTestPayee(cfg.quaiAddress) && !cfg.allowTestAddress) add('Payout is not yours', 'fail', "this is Hartii's public test address: every Quai reward would go to Hartii. Set your own address");
+  for (const [what, list, ws] of [['quaiRpc', cfg.quaiRpc], ['hathorNode', cfg.hathorNode], ['quaiWs', cfg.quaiWs, true]]) for (const u of [].concat(list ?? [])) { const why = unsafeEndpoint(u, { ws }); if (why) add(`Endpoint ${what}`, 'fail', why); }
   if (a.ok) { try { quaiTag(cfg.quaiAddress); add('Hathor tag', 'ok', 'your address is embedded in every Hathor block you find (the 10% share is paid to it)'); } catch (e) { add('Hathor tag', 'fail', e.message); } }
 
   if (homeDir) { try { mkdirSync(homeDir, { recursive: true }); accessSync(homeDir, fsc.W_OK); add('Home folder', 'ok', `${homeDir} is writable (proofs.jsonl, guard.json, status.json)`); } catch (e) { add('Home folder', 'fail', `${homeDir}: ${e.message}`); } }

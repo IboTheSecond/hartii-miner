@@ -11,7 +11,7 @@ import { BANNER_LINE, HARTII_HATHOR_ADDRESS, HATHOR_MINER_SHARE_PERCENT, DEFAULT
 import { renderTable } from './ui.mjs';
 import { htrBalance } from './hathor/balance.mjs';
 import { selftest } from './selftest.mjs';
-import { checkQuaiAddress } from './address.mjs';
+import { checkQuaiAddress, isTestPayee } from './address.mjs';
 import { runDoctor, renderDoctor } from './doctor.mjs';
 import { checkHathorAddress } from './hathor/address.mjs';
 import { HathorGuard } from './guard.mjs';
@@ -49,6 +49,7 @@ function parseArgs(argv) {
   return a;
 }
 
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const args = parseArgs(process.argv.slice(2));
 const cmd = args._[0];
 
@@ -75,15 +76,17 @@ async function start() {
   if (!cfg.quaiAddress) { console.error(`No Quai payout address. Run "hartii-miner init" and edit ${file}, or pass --quai 0x...`); process.exit(2); }
   const addr = checkQuaiAddress(cfg.quaiAddress);
   if (!addr.ok) { console.error(`${cfg.quaiAddress}: ${addr.reason}.${addr.suggestion ? `\n  Use this spelling instead (the Quai RPC rejects other letter case): ${addr.suggestion}` : ''}`); process.exit(2); }
+  if (isTestPayee(cfg.quaiAddress) && !cfg.dryRun) { console.error(`${cfg.quaiAddress} is Hartii's public test address: every Quai reward would go to Hartii, not to you. Set your own address in ${file} or pass --quai 0x...`); process.exit(2); }
   if (cfg.hathor !== false) cfg.hathor = true;
   if (cfg.scrypt !== false) cfg.scrypt = true;
   if (cfg.kawpow !== false) cfg.kawpow = true;
 
   const own = cfg.hathorPayout === 'own';
   const hathorLines = !cfg.hathor ? 'Hathor lane is OFF (Quai only).' : own ? `Hathor payout mode: OWN. Hathor blocks you find pay ${cfg.hathorAddress} directly (your own address; no ${HATHOR_MINER_SHARE_PERCENT}% payout from Hartii, you keep variance).` : `${BANNER_LINE}\n  Hathor payout mode: HARTII (pooled). Address (Hartii, public): ${HARTII_HATHOR_ADDRESS}; blocks carry your Quai address as the on-chain tag so Hartii can pay your ${HATHOR_MINER_SHARE_PERCENT}%.`;
-  console.log(`Hartii Miner 0.3.0 (MIT, open source, no pool fee)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${hathorLines}`);
+  console.log(`Hartii Miner ${VERSION} (MIT, open source, no fee on Quai: 100% of your Quai goes to you)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${hathorLines}`);
   cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath(); cfg.prices ??= true;
-  const app = new MinerApp(cfg);
+  let app;
+  try { app = new MinerApp(cfg); } catch (e) { console.error(e.message); process.exit(2); }
   await app.start();
   let cpu = null, cpuStop = false;
   const cpuThreads = args['cpu-threads'] ?? cfg.cpuThreads;
@@ -123,7 +126,7 @@ switch (cmd) {
   case 'init': {
     const p = args.config || configPath();
     if (existsSync(p)) { console.log(`${p} already exists, not overwriting.`); break; }
-    writeConfig(EXAMPLE_CONFIG, p); console.log(`Wrote ${p}. The default quaiAddress is Hartii's public test address: replace it with yours.`); break;
+    writeConfig(EXAMPLE_CONFIG, p); console.log(`Wrote ${p}. quaiAddress is empty: put YOUR Quai address in it (the miner refuses to start without one).`); break;
   }
   case 'start': await start(); break;
   case 'status': await status(); break;

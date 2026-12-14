@@ -4,6 +4,7 @@
 import { DEFAULTS, TAG_PREFIX } from '../constants.mjs';
 import { parseTemplate } from './block.mjs';
 import { Upstream } from '../lib/upstream.mjs';
+import { addressScript } from './address.mjs';
 
 /** 'hm1' + the 20 address bytes of the miner's Quai payout address (23 bytes, well under BLOCK_DATA_MAX_SIZE = 100). */
 export const quaiTag = (quaiAddress) => {
@@ -23,6 +24,10 @@ export class HathorClient {
       const r = await this.fetchImpl(`${node}/get_block_template?capabilities=mergedmining&address=${encodeURIComponent(address)}`, { signal: AbortSignal.timeout(this.timeoutMs) });
       if (!r.ok) throw new Error(`Hathor get_block_template HTTP ${r.status}`);
       const t = parseTemplate(await r.json());
+      // The node chooses the reward script. A wrong or empty one would make every merged block pay someone else (or nobody): refuse it and try the next node.
+      const want = addressScript(address);
+      if (!want) throw new Error('Hathor payout address is not a valid mainnet address');
+      if (!t.outputs.length || t.outputs.some((o) => !o.script.equals(want))) throw new Error(`Hathor node ${node} returned a template that does not pay ${address}: refused`);
       if (tag) { if (tag.length > 100) throw new Error('tag too long'); t.data = Buffer.from(tag); }
       return Object.defineProperty(t, 'endpoint', { value: node, enumerable: false });
     });
