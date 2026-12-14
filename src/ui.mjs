@@ -10,6 +10,24 @@ export function fmtHash(h) {
 const ago = (t, now) => (t ? `${Math.max(0, Math.round((now - t) / 1000))}s ago` : 'never');
 const pad = (s, n) => String(s).padEnd(n).slice(0, n);
 
+/** Pool mode: PPLNS window, rounds, worker stats. */
+export function renderPool(s) {
+  const out = [`Hartii Miner ${s.version || ''} ${s.mode} mode   uptime ${s.uptimeSec}s   coinbase ${s.quaiAddress}`, ''];
+  out.push(`${pad('WORKER', 14)}${pad('ADDRESS', 14)}${pad('1m', 11)}${pad('15m', 11)}${pad('DIFF', 9)}${pad('SH/MIN', 8)}${pad('TF', 7)}${pad('OK', 7)}${pad('STALE', 7)}${pad('BAD', 6)}LAST`);
+  if (!s.workers.length) out.push('(no workers connected)');
+  for (const w of s.workers) out.push(`${pad(printable(w.worker), 14)}${pad((w.address || '').slice(0, 10) + '..', 14)}${pad(fmtHash(w.hashrate1m), 11)}${pad(fmtHash(w.hashrate15m), 11)}${pad(+w.diff.toPrecision(3), 9)}${pad(w.sharesPerMin, 8)}${pad(w.avgTimeFactor ?? '-', 7)}${pad(w.accepted, 7)}${pad(w.stale, 7)}${pad(w.invalid, 6)}${ago(w.lastShare, s.at)}`);
+  const p = s.pool;
+  if (!p) out.push('', 'Solo mode: no pool accounting.');
+  else {
+    out.push('', `PPLNS: window ${p.windowWorkshares} workshares (${p.windowShares} shares in memory), fee ${p.feePercent}%, rounds recorded ${p.rounds}`);
+    for (const x of p.window.slice(0, 10)) out.push(`  ${x.address}  ${x.pct}%`);
+    out.push('Recent rounds (node-accepted workshares):'); for (const r of p.recentRounds.slice(-5)) out.push(`  ${new Date(r.t).toISOString().slice(11, 19)} ${r.lane} ${r.status === 2 ? 'block' : 'workshare'} height ${r.height} ${r.hash}`);
+  }
+  out.push('', 'TF = average share-age factor the node applies (1.00 = no discount; shares older than 3 s against the template signature lose up to 30%).');
+  out.push(`Quai SHA: submitted ${s.lanes.quai.submitted}, accepted ${s.lanes.quai.accepted}, rejected ${s.lanes.quai.rejected}; ${printable(s.lanes.quai.last)}`);
+  return out.join('\n');
+}
+
 /** Plain-text table of a MinerApp.snapshot(). */
 export function renderTable(s, { balance } = {}) {
   const now = s.at, L = s.lanes, out = [];

@@ -1,0 +1,62 @@
+// Read-only status page: GET / (static HTML), /app.js, /app.css, /api/status (JSON). Nothing here changes any state:
+// no POST, no admin routes, no way to reach the ledgers or the stratum ports from it. Bound to 127.0.0.1 by default.
+// When bound to loopback, requests whose Host header is not a loopback name are refused (DNS-rebinding guard).
+import http from 'node:http';
+
+const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hartii Miner status</title><link rel="stylesheet" href="/app.css"></head>
+<body><h1>Hartii Miner <span id="ver"></span> <small id="mode"></small></h1><p id="meta"></p>
+<h2>Workers</h2><table id="workers"><thead><tr><th>worker</th><th>address</th><th>algo</th><th>1m</th><th>15m</th><th>diff</th><th>sh/min</th><th>age factor</th><th>ok</th><th>stale</th><th>bad</th><th>best</th><th>last</th></tr></thead><tbody></tbody></table>
+<h2>Pool (PPLNS)</h2><p id="pool"></p><table id="window"><thead><tr><th>address in window</th><th>share</th></tr></thead><tbody></tbody></table>
+<h2>Rounds (node-accepted workshares)</h2><table id="rounds"><thead><tr><th>time</th><th>lane</th><th>status</th><th>height</th><th>hash</th><th>window shares</th></tr></thead><tbody></tbody></table>
+<h2>Last submissions to the node</h2><table id="subs"><thead><tr><th>time</th><th>kind</th><th>outcome</th><th>detail</th></tr></thead><tbody></tbody></table>
+<h2>Quai RPC endpoints</h2><table id="rpc"><thead><tr><th>url</th><th>preferred</th><th>fails</th></tr></thead><tbody></tbody></table>
+<p class="note">Read-only. A node-accepted submission is not a confirmed payment: rewards are locked on-chain for a fixed period (see README).</p><script src="/app.js"></script></body></html>`;
+
+const CSS = `body{font:14px system-ui,sans-serif;margin:1.5rem;color:#111;background:#fafafa}h1{margin:0 0 .5rem}small{color:#666}table{border-collapse:collapse;margin:.3rem 0 1rem;min-width:30rem}th,td{border:1px solid #ccc;padding:.2rem .5rem;text-align:left;font-variant-numeric:tabular-nums}th{background:#eee}.note{color:#555}td.hash{font-family:monospace;font-size:12px}`;
+
+const JS = `const $=(s)=>document.querySelector(s);
+const fh=(h)=>{if(!h)return '0';const u=['H/s','kH/s','MH/s','GH/s','TH/s','PH/s'];let i=0;while(h>=1000&&i<u.length-1){h/=1000;i++}return h.toFixed(h<10?2:1)+' '+u[i]};
+const ago=(t)=>t?Math.max(0,Math.round((Date.now()-t)/1000))+'s':'never';
+function fill(sel,rows){const tb=$(sel+' tbody');tb.replaceChildren();for(const r of rows){const tr=document.createElement('tr');for(const c of r){const td=document.createElement('td');td.textContent=String(c);tr.appendChild(td)}tb.appendChild(tr)}}
+async function tick(){try{const s=await (await fetch('/api/status',{cache:'no-store'})).json();
+$('#ver').textContent=s.version;$('#mode').textContent=s.mode+' mode';
+$('#meta').textContent='uptime '+s.uptimeSec+'s, coinbase '+s.quaiAddress+', SHA '+fh(s.shaHashrate)+', Scrypt '+fh(s.scryptHashrate)+', shares ok '+s.shares.accepted+' / rejected '+s.shares.rejected;
+fill('#workers',s.workers.map(w=>[w.worker,w.address||'-',w.algo,fh(w.hashrate1m),fh(w.hashrate15m),+(+w.diff).toPrecision(4),w.sharesPerMin,w.avgTimeFactor??'-',w.accepted,w.stale,w.invalid,+(+w.bestDiff).toPrecision(3),ago(w.lastShare)]));
+const p=s.pool;$('#pool').textContent=p?('fee '+p.feePercent+'%, window '+p.windowWorkshares+' workshares ('+p.windowShares+' shares in memory), rounds recorded '+p.rounds):'solo mode: no pool accounting';
+fill('#window',(p?p.window:[]).map(x=>[x.address,x.pct+'%']));
+fill('#rounds',(p?p.recentRounds:[]).slice().reverse().map(r=>[new Date(r.t).toISOString().slice(11,19),r.lane,r.status===2?'block':'workshare',r.height,r.hash,r.windowShares]));
+fill('#subs',(s.submissions||[]).slice().reverse().map(e=>[String(e.at).slice(11,19),e.kind,e.outcome,e.hash||e.error||'']));
+fill('#rpc',(s.rpc||[]).map(r=>[r.url,r.preferred?'yes':'',r.fails]));
+}catch(e){$('#meta').textContent='status unavailable: '+e.message}}
+tick();setInterval(tick,3000);`;
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const hostName = (h) => String(h || '').replace(/:\d+$/, '').toLowerCase();
+
+export class StatusServer {
+  constructor({ host = '127.0.0.1', port = 3380, getSnapshot, version = '' } = {}) { Object.assign(this, { host, port, getSnapshot, version }); this.server = null; }
+
+  #handle(req, res) {
+    const headers = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
+    const send = (code, type, body) => { res.writeHead(code, { ...headers, 'content-type': type }); res.end(req.method === 'HEAD' ? undefined : body); };
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'read-only');
+    if (['127.0.0.1', '::1', 'localhost'].includes(this.host) && !LOOPBACK_HOSTS.has(hostName(req.headers.host))) return send(403, 'text/plain', 'forbidden host');
+    const path = (req.url || '/').split('?')[0];
+    if (path === '/') return send(200, 'text/html; charset=utf-8', HTML);
+    if (path === '/app.js') return send(200, 'text/javascript; charset=utf-8', JS);
+    if (path === '/app.css') return send(200, 'text/css; charset=utf-8', CSS);
+    if (path === '/api/status') { try { return send(200, 'application/json', JSON.stringify(this.getSnapshot())); } catch (e) { return send(500, 'text/plain', 'snapshot failed'); } }
+    return send(404, 'text/plain', 'not found');
+  }
+
+  listen() {
+    return new Promise((resolve, reject) => {
+      this.server = http.createServer((req, res) => this.#handle(req, res));
+      this.server.requestTimeout = 5000; this.server.headersTimeout = 5000; this.server.maxHeadersCount = 32; this.server.keepAliveTimeout = 2000;
+      this.server.once('error', reject);
+      this.server.listen(this.port, this.host, () => { this.port = this.server.address().port; resolve(this.port); });
+    });
+  }
+  close() { return new Promise((r) => { if (!this.server) return r(); this.server.closeAllConnections?.(); this.server.close(() => r()); }); }
+}

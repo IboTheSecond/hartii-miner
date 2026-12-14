@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { sha256d, scryptHash, buildCoinbase, merkleRoot, buildHeader, hashToBig, diffToTarget } from '../lib/btc.mjs';
 import { notifyParams } from './jobs.mjs';
 import { ConnPolicy, normIp, validEnvelope, cleanWorker } from '../security.mjs';
+import { timeFactor } from '../quai/rewards.mjs';
 
 export const ERR = {
   OTHER: [20, 'Other/Unknown'], STALE: [21, 'Job not found (stale)'], DUP: [22, 'Duplicate share'],
@@ -38,10 +39,13 @@ export function checkShare(job, { en1, en2, ntime, nonce, versionBits }, version
 
 export class StratumServer extends EventEmitter {
   constructor({ algo = 'sha256', host = '0.0.0.0', port = 3333, en1Size = 2, startDifficulty = 1024, minDifficulty = 0.001, maxDifficulty = 4294967296,
-    vardiffTargetPerMin = 15, vardiffRetargetMs = 20_000, maxJobs = 24, staleGraceMs = 3000, ntimeSlackSec = 30, now = () => Date.now(), limits = {} } = {}) {
+    vardiffTargetPerMin = 15, vardiffRetargetMs = 20_000, maxJobs = 24, staleGraceMs = 3000, ntimeSlackSec = 30, now = () => Date.now(), limits = {},
+    // pool hooks (all off by default: solo behaves exactly as before)
+    validateWorker = null, capFixedDiff = false, maxHeightLag = Infinity, banInvalid = 0, banWindowMs = 60_000, banMs = 600_000 } = {}) {
     super();
     this.policy = new ConnPolicy({ now, ...limits });
-    Object.assign(this, { algo, diff1Bits: algo === 'scrypt' ? 240 : 224, hashesPerDiff: algo === 'scrypt' ? 2 ** 16 : 2 ** 32, host, port, en1Size, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, staleGraceMs, ntimeSlackSec, now });
+    Object.assign(this, { algo, diff1Bits: algo === 'scrypt' ? 240 : 224, hashesPerDiff: algo === 'scrypt' ? 2 ** 16 : 2 ** 32, host, port, en1Size, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, staleGraceMs, ntimeSlackSec, now, validateWorker, capFixedDiff, maxHeightLag, banInvalid, banWindowMs, banMs });
+    this.ipInvalid = new Map(); this.bans = new Map();
     this.startDifficulty = Math.min(maxDifficulty, Math.max(MIN_FIXED_DIFF, Number(startDifficulty) || minDifficulty)); // a config value of 0 or NaN must not mean 'accept everything'
     this.sessions = new Map(); this.jobs = new Map(); this.current = null;
     this.nextSid = 1; this.server = null;
@@ -80,14 +84,22 @@ export class StratumServer extends EventEmitter {
     return Math.min(this.maxDifficulty, Math.max(this.minDifficulty, d));
   }
 
+  isBanned(ip) { const k = normIp(ip), until = this.bans.get(k); if (!until) return false; if (until <= this.now()) { this.bans.delete(k); return false; } return true; }
+  #noteInvalid(ip) {
+    if (!this.banInvalid || !ip) return;
+    const k = normIp(ip), t = this.now(), a = (this.ipInvalid.get(k) || []).filter((x) => t - x < this.banWindowMs); a.push(t); this.ipInvalid.set(k, a);
+    if (a.length >= this.banInvalid) { this.bans.set(k, t + this.banMs); this.ipInvalid.delete(k); this.emit('log', `banned ${k} for ${Math.round(this.banMs / 60000)} min: ${a.length} invalid shares in ${Math.round(this.banWindowMs / 1000)} s`); for (const s of this.sessions.values()) if (normIp(s.remote) === k) s.sock.destroy(); }
+  }
+
   #onConn(sock) {
+    if (this.isBanned(sock.remoteAddress)) return sock.destroy();
     const refusal = this.policy.admit(sock.remoteAddress);
     if (refusal) { this.emit('log', `refused ${normIp(sock.remoteAddress)}: ${refusal}`); return sock.destroy(); }
     const sid = this.nextSid++;
     const en1 = (sid & ((2 ** (8 * this.en1Size)) - 1)).toString(16).padStart(this.en1Size * 2, '0');
     const s = { sid, sock, en1, subscribed: false, authorized: false, user: null, address: '', worker: '', fixedDiff: null,
       diff: this.startDifficulty, prevDiff: null, versionMask: 0, accepted: 0, rejected: 0, lastShare: 0, since: Date.now(),
-      window: [], vdStart: Date.now(), vdShares: 0, vdCredit: 0, remote: sock.remoteAddress };
+      window: [], vdStart: Date.now(), vdShares: 0, vdCredit: 0, remote: sock.remoteAddress, stale: 0, invalid: 0, bestDiff: 0, tfSum: 0, tfN: 0 };
     this.sessions.set(sid, s);
     sock.setNoDelay(true); sock.setKeepAlive(true, 15_000);
     this.policy.attach(sock, (line) => {
@@ -131,9 +143,14 @@ export class StratumServer extends EventEmitter {
       case 'mining.authorize': {
         if (!s.subscribed) return this.#reply(s, m.id, false, ERR.NOSUB);
         const { address, worker } = parseUser(m.params?.[0]);
-        s.user = String(m.params?.[0] ?? '').slice(0, 128); s.address = address.slice(0, 64); s.worker = cleanWorker(worker);
+        if (this.validateWorker) { // pool mode: the username must carry a payable Quai address
+          const v = this.validateWorker(m.params?.[0]);
+          if (!v?.ok) { this.#noteInvalid(s.remote); this.emit('log', `authorize refused (${normIp(s.remote)}): ${String(v?.reason || 'invalid worker').slice(0, 120)}`); return this.#reply(s, m.id, false, [24, `Unauthorized worker: ${v?.reason || 'invalid worker'}`, null]); }
+          s.address = v.address; s.worker = cleanWorker(v.worker || worker);
+        } else { s.address = address.slice(0, 64); s.worker = cleanWorker(worker); }
+        s.user = String(m.params?.[0] ?? '').slice(0, 128);
         const d = parsePassword(m.params?.[1]);
-        if (d) { s.fixedDiff = Math.min(this.maxDifficulty, Math.max(MIN_FIXED_DIFF, d)); s.diff = s.fixedDiff; } // d=1e308 or d=1e-300 from a miner must not break the share maths
+        if (d) { let dd = Math.min(this.maxDifficulty, Math.max(MIN_FIXED_DIFF, d)); if (this.capFixedDiff) dd = Math.min(dd, Math.max(MIN_FIXED_DIFF, this.diffCap())); s.fixedDiff = dd; s.diff = dd; } // d=1e308 or d=1e-300 from a miner must not break the share maths
         s.authorized = true;
         this.#reply(s, m.id, true);
         this.emit('authorize', s);
@@ -153,6 +170,7 @@ export class StratumServer extends EventEmitter {
 
   #reject(s, id, err, why) {
     s.rejected++; this.totals.rejected++;
+    if (err === ERR.STALE) s.stale++; else { s.invalid++; this.#noteInvalid(s.remote); }
     this.totals.reasons[err[1]] = (this.totals.reasons[err[1]] || 0) + 1;
     this.#reply(s, id, false, [err[0], err[1] + (why ? `: ${why}` : ''), null]);
     this.emit('share', { session: s, accepted: false, reason: err[1] });
@@ -166,6 +184,8 @@ export class StratumServer extends EventEmitter {
     const nowMs = this.now();
     const wasStale = job.expiresAt != null;
     if (wasStale && job.expiresAt < nowMs) return this.#reject(s, m.id, ERR.STALE);
+    // go-quai only includes a workshare whose parent is within 3 Quai blocks of the tip (headerchain.go WorkShareDistance): older work can never pay.
+    if (this.current?.quaiHeight != null && job.quaiHeight != null && this.current.quaiHeight - job.quaiHeight > this.maxHeightLag) return this.#reject(s, m.id, ERR.STALE);
     const hexOk = (v, n) => typeof v === 'string' && v.length === n && /^[0-9a-fA-F]+$/.test(v);
     if (!hexOk(en2, job.en2Size * 2) || !hexOk(ntimeHex, 8) || !hexOk(nonceHex, 8)) return this.#reject(s, m.id, ERR.OTHER, 'malformed submit');
     const ntime = parseInt(ntimeHex, 16), nonce = parseInt(nonceHex, 16);
@@ -179,17 +199,19 @@ export class StratumServer extends EventEmitter {
 
     const r = checkShare(job, { en1: s.en1, en2: en2.toLowerCase(), ntime, nonce, versionBits }, s.versionMask, this.algo);
     // Network-level candidates are forwarded whatever the worker difficulty is: a genuine hash is a genuine hash.
-    const quaiHit = r.hashBig <= job.quaiTarget;
+    const quaiHit = r.hashBig < job.quaiTarget; // go-quai headerchain.go UncleWorkShareClassification and slice.go ReceiveWorkShare: powHash < 2^256 / difficulty (strict) on SHA and Scrypt
     const hathorHit = !!job.hathor && r.hashBig < job.hathor.target;
     if (quaiHit || hathorHit) this.emit('candidate', { session: s, job, ...r, quaiHit, hathorHit, en1: s.en1, en2: en2.toLowerCase(), ntime, nonce });
 
     const okTarget = diffToTarget(s.diff, this.diff1Bits), prevTarget = s.prevDiff ? diffToTarget(s.prevDiff, this.diff1Bits) : 0n;
     if (r.hashBig > okTarget && r.hashBig > prevTarget) return this.#reject(s, m.id, ERR.LOW);
     const credited = r.hashBig <= okTarget ? s.diff : s.prevDiff;
-    s.accepted++; this.totals.accepted++; if (wasStale) this.totals.staleAccepted++; s.lastShare = this.now();
+    s.accepted++; this.totals.accepted++; if (wasStale) { this.totals.staleAccepted++; s.stale++; } s.lastShare = this.now();
+    const got = Number((1n << BigInt(this.diff1Bits + 20)) / (r.hashBig || 1n)) / 2 ** 20; if (got > s.bestDiff) s.bestDiff = got;
+    if (job.signatureTime != null) { s.tfSum += timeFactor({ algo: this.algo === 'scrypt' ? 'scrypt' : 'sha', ntime, signatureTime: job.signatureTime }); s.tfN++; } // what the node's age discount pays for this share
     s.window.push([this.now(), credited]); s.vdCredit += credited; if (s.window.length > 400) s.window.shift();
     this.#reply(s, m.id, true);
-    this.emit('share', { session: s, accepted: true, diff: credited });
+    this.emit('share', { session: s, accepted: true, diff: credited, job, algo: this.algo, stale: wasStale });
     this.vardiff(s);
   }
 
@@ -231,8 +253,8 @@ export class StratumServer extends EventEmitter {
   }
 
   /** Hashrate (H/s) of a worker, from credited share difficulty in the last 5 minutes. */
-  hashrate(s, now = Date.now()) {
-    const w = s.window.filter(([t]) => now - t < 300_000);
+  hashrate(s, now = Date.now(), windowMs = 300_000) {
+    const w = s.window.filter(([t]) => now - t < windowMs);
     if (w.length < 2) return 0;
     const span = Math.max(30_000, now - w[0][0]);
     return w.reduce((a, [, d]) => a + d * this.hashesPerDiff, 0) / (span / 1000);

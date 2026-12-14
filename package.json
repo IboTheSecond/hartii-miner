@@ -1,7 +1,7 @@
 {
   "name": "hartii-miner",
-  "version": "0.3.1",
-  "description": "Local SHA-256 mining pool for ASICs on your LAN. Merge-mines Quai (SOAP) and Hathor (HTR).",
+  "version": "0.4.0",
+  "description": "Local SHA-256 / Scrypt / KawPoW stratum pool: solo mode for your own machines, pool mode for others (SHA-256 and Scrypt). Mines Quai (SOAP workshares) and merge-mines Hathor (HTR).",
   "type": "module",
   "license": "MIT",
   "bin": { "hartii-miner": "src/cli.mjs" },
@@ -11,5 +11,5 @@
     "start": "node src/cli.mjs start",
     "selftest": "node src/cli.mjs test"
   },
-  "files": ["src", "README.md", "LICENSE"]
+  "files": ["src", "scripts", "docs", "README.md", "CHANGELOG.md", "LICENSE"]
 }

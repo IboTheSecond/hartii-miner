@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { DEFAULTS } from './constants.mjs';
+import { DEFAULTS, POOL_FEE_PERCENT } from './constants.mjs';
 
 export const homeDir = () => process.env.HARTII_MINER_HOME || join(homedir(), '.hartii-miner');
 export const configPath = () => join(homeDir(), 'config.json');
@@ -23,6 +23,9 @@ export const EXAMPLE_CONFIG = {
   hathorPayout: 'hartii', // or 'own' together with hathorAddress: "H..."
   goal: null,
 };
+
+/** `init --pool`: poolAddress is empty on purpose. A pool whose coinbase is a forgotten placeholder would hand every miner's rewards to someone else. */
+export const EXAMPLE_POOL_CONFIG = (() => { const { quaiAddress, hathorPayout, ...rest } = EXAMPLE_CONFIG; return { ...rest, mode: 'pool', poolAddress: '', poolFeePercent: POOL_FEE_PERCENT, pplnsWindowWorkshares: DEFAULTS.pplnsWindowWorkshares, statusPort: 3380, hathor: false, kawpow: false, quaiRpc: [DEFAULTS.quaiRpc], allow: [] }; })();
 
 export function loadConfig(path = configPath()) {
   if (!existsSync(path)) return {};

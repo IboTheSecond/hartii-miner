@@ -10,7 +10,7 @@
 //   Quai-only layout (no Hathor address): extranonce1 = 4, extranonce2 = 4,
 //     coinb2' = 4 zero bytes (pad) + pool tag (30 bytes) + coinb2 minus its first 30 bytes   (same trick as go-quai stratum)
 import { rev, swapWords } from '../lib/btc.mjs';
-import { compareCoinbases } from '../quai/coinbase-check.mjs';
+import { compareCoinbases, parseCoinbase } from '../quai/coinbase-check.mjs';
 import { MAGIC, MAX_MERKLE_PATH, baseHash, targetForWeight } from '../hathor/block.mjs';
 
 export const POOL_TAG = '/hartii-miner/';
@@ -46,6 +46,9 @@ export function buildJob({ id, quai, hathor, hathorEnabled, commit = true, tag =
     }
   }
 
+  // Signature time of the template (coinbase scriptSig, go-quai ExtractSignatureTimeFromCoinbase): the node discounts a share by its age against it.
+  let signatureTime = null;
+  try { signatureTime = parseCoinbase(Buffer.from(quai.coinb1 + '00'.repeat(12) + quai.coinb2, 'hex')).signatureTime; } catch { /* odd template: no discount info */ }
   const prevNatural = rev(quai.previousblockhash).toString('hex');
   const job = {
     id,
@@ -58,6 +61,7 @@ export function buildJob({ id, quai, hathor, hathorEnabled, commit = true, tag =
     nbits: parseInt(quai.bits, 16) >>> 0,
     ntime: quai.curtime >>> 0,
     mintime: (quai.mintime ?? quai.curtime) >>> 0,
+    signatureTime,
     prevhashStratum: swapWords(prevNatural),
     branchDisplay,
     branchNatural,

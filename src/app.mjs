@@ -2,7 +2,12 @@
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { sha256d, rev } from './lib/btc.mjs';
-import { DEFAULTS, HARTII_HATHOR_ADDRESS, HATHOR_MINER_SHARE_PERCENT } from './constants.mjs';
+import { DEFAULTS, HARTII_HATHOR_ADDRESS, HATHOR_MINER_SHARE_PERCENT, POOL_FEE_PERCENT, VERSION } from './constants.mjs';
+import { homeDir } from './config.mjs';
+import { PoolAccounting, hashesPerWorkshare } from './pool/accounting.mjs';
+import { StatusServer } from './status-server.mjs';
+import { timeFactor } from './quai/rewards.mjs';
+import { toChecksum } from './address.mjs';
 import { QuaiClient } from './quai/client.mjs';
 import { QuaiWsTrigger } from './quai/ws-trigger.mjs';
 import { HathorClient, quaiTag } from './hathor/client.mjs';
@@ -29,6 +34,16 @@ export class MinerApp extends EventEmitter {
   constructor(cfg, { quai, hathor } = {}) {
     super();
     this.cfg = { ...DEFAULTS, hathorAddress: HARTII_HATHOR_ADDRESS, goal: null, dryRun: false, ...cfg };
+    if (this.cfg.mode !== 'solo' && this.cfg.mode !== 'pool') throw new Error(`mode must be "solo" or "pool", got "${this.cfg.mode}"`);
+    this.mode = this.cfg.mode; const pool = this.mode === 'pool';
+    if (pool) {
+      // The template coinbase is the pool wallet: every reward lands there and the operator pays miners from the round ledger. Reusing quaiAddress for it
+      // means every existing check below (checksum, test-address guard, Hathor tag) applies to the pool wallet unchanged.
+      if (!cfg.poolAddress) throw new Error('poolAddress is required in pool mode (the wallet every reward lands in)');
+      this.cfg.quaiAddress = cfg.poolAddress;
+      if (cfg.hathor !== true) this.cfg.hathor = false; // the Hathor lane pays Hartii and its 10% terms are per own machine: off in pool mode unless set explicitly
+      this.cfg.kawpow = false; // GPU shares cannot be verified without the DAG (see README, "Run a pool"): a pool would pay for claimed work, so the lane is solo-only
+    }
     // hathorPayout: 'hartii' (default) = pooled to Hartii's address, the miner earns 10% in QUAI; 'own' = rewards go to the miner's own Hathor address, no 10% payout.
     // In 'hartii' mode any hathorAddress in the config is ignored on purpose (the on-chain address must be Hartii's, or nobody can pay the 10%).
     this.cfg.hathorPayout = this.cfg.hathorPayout === 'own' ? 'own' : 'hartii';
@@ -43,12 +58,20 @@ export class MinerApp extends EventEmitter {
     if (!quai) assertSafeEndpoints(this.cfg.quaiRpc, 'quaiRpc');
     if (!hathor) assertSafeEndpoints(this.cfg.hathorNode, 'hathorNode');
     if (this.cfg.quaiWs) assertSafeEndpoints(this.cfg.quaiWs, 'quaiWs', { ws: true });
-    const limits = { allow: this.cfg.allow ?? [], ...(this.cfg.limits || {}) };
+    const limits = { allow: this.cfg.allow ?? [], ...(pool ? { maxPerIp: 16 } : {}), ...(this.cfg.limits || {}) };
+    this.cleanJobsOn = this.cfg.cleanJobsOn ?? (pool ? 'height' : this.cfg.cleanOnQuaiRoot ? 'quairoot' : 'donor'); this.lastPub = {};
+    if (!['donor', 'quairoot', 'height'].includes(this.cleanJobsOn)) throw new Error('cleanJobsOn must be "donor", "quairoot" or "height"');
+    // pool-only server hooks: payable usernames, difficulty cap, old-job guard, ban on repeated invalid shares
+    const poolOpts = pool ? { staleGraceMs: this.cfg.staleGraceMs ?? 10_000, maxHeightLag: this.cfg.maxJobHeightLag, capFixedDiff: true, banInvalid: this.cfg.banInvalidShares ?? 100,
+      validateWorker: (user) => this.#validateMiner(user) } : {};
     this.tag = quaiTag(this.cfg.quaiAddress);
     this.quai = quai || new QuaiClient({ rpc: this.cfg.quaiRpc });
     this.hathorClient = hathor || new HathorClient({ node: this.cfg.hathorNode });
-    this.sha = new StratumServer({ algo: 'sha256', host: this.cfg.host, port: this.cfg.port, en1Size: this.cfg.hathor ? 2 : 4, startDifficulty: this.cfg.startDifficulty, staleGraceMs: this.cfg.staleGraceMs, limits });
-    this.scrypt = this.cfg.scrypt ? new StratumServer({ algo: 'scrypt', host: this.cfg.host, port: this.cfg.scryptPort, en1Size: 4, startDifficulty: Math.max(0.001, this.cfg.startDifficulty / 65536), limits }) : null;
+    this.sha = new StratumServer({ algo: 'sha256', host: this.cfg.host, port: this.cfg.port, en1Size: this.cfg.hathor ? 2 : 4, startDifficulty: this.cfg.startDifficulty, staleGraceMs: this.cfg.staleGraceMs, limits, minDifficulty: this.cfg.minShareDifficulty, ...poolOpts });
+    this.scrypt = this.cfg.scrypt ? new StratumServer({ algo: 'scrypt', host: this.cfg.host, port: this.cfg.scryptPort, en1Size: 4, startDifficulty: Math.max(0.001, this.cfg.startDifficulty / 65536), limits, minDifficulty: this.cfg.minShareDifficulty, ...poolOpts }) : null;
+    this.pool = pool ? new PoolAccounting({ dir: this.cfg.dataDir ?? homeDir(), feePercent: this.cfg.poolFeePercent ?? POOL_FEE_PERCENT, windowWorkshares: this.cfg.pplnsWindowWorkshares, poolAddress: this.cfg.quaiAddress, ledgerOpts: this.cfg.ledgerOpts }) : null;
+    const statusPort = this.cfg.statusPort ?? (pool ? 3380 : null);
+    this.status = statusPort == null ? null : new StatusServer({ host: this.cfg.statusHost, port: statusPort, getSnapshot: () => this.snapshot(), version: VERSION });
     this.kaw = this.cfg.kawpow ? new KawServer({ host: this.cfg.host, port: this.cfg.port === 0 ? 0 : this.cfg.kawpowPort, startDifficulty: this.cfg.kawpowStartDifficulty, staleGraceMs: this.cfg.staleGraceMs, limits }) : null;
     this.lanes = { quai: lane(), quaiScrypt: lane(), quaiKawpow: lane(), hathor: lane() };
     this.tpl = { sha: null, scrypt: null, kawpow: null, hathor: null }; this.jobSeq = 0; this.logs = []; this.timers = []; this.stopped = false; this.started = Date.now();
@@ -69,7 +92,27 @@ export class MinerApp extends EventEmitter {
       srv.on('candidate', (c) => this.#candidate(c, name === 'sha' ? 'sha' : 'scrypt'));
       srv.on('log', (m) => this.log(m));
       srv.on('authorize', (s) => this.log(`worker connected: ${s.worker} (${s.remote}) on ${name}`));
+      srv.on('share', (e) => this.#poolShare(e, name, srv));
     }
+  }
+
+  /** Pool mode username check: <Quai address>.<worker>. Lowercase/uppercase hex is accepted and respelled with the checksum; a mixed-case address with a wrong checksum is refused (a typo would pay a stranger). */
+  #validateMiner(user) {
+    const u = String(user ?? '').slice(0, 128), i = u.indexOf('.');
+    const raw = i < 0 ? u : u.slice(0, i), worker = i < 0 ? 'default' : u.slice(i + 1) || 'default';
+    const shape = checkQuaiAddress(raw.toLowerCase());
+    if (!shape.ok && !shape.suggestion) return { ok: false, reason: shape.reason };
+    const address = shape.suggestion ?? shape.address, body = raw.slice(2);
+    if (body !== body.toLowerCase() && body !== body.toUpperCase() && toChecksum(raw) !== raw) return { ok: false, reason: 'mixed-case address with a wrong checksum (typo?)' };
+    return { ok: true, address, worker };
+  }
+
+  /** Pool mode: every accepted pool share goes to the share ledger, weighted in workshare equivalents. */
+  #poolShare(e, lane, srv) {
+    if (!this.pool || !e.session.address) return;
+    if (!e.accepted) { if (e.reason !== 'Job not found (stale)') this.pool.recordReject(e.session.address); return; }
+    e.job.hpw ??= hashesPerWorkshare(e.job.quaiTarget);
+    this.pool.recordShare({ lane, address: e.session.address, worker: e.session.worker, diff: e.diff, weight: e.diff * srv.hashesPerDiff / e.job.hpw, jobId: e.job.id });
   }
 
   log(m) { const line = `${new Date().toISOString().slice(11, 19)} ${printable(m)}`; this.logs.push(line); if (this.logs.length > 12) this.logs.shift(); this.emit('log', line); }
@@ -77,6 +120,8 @@ export class MinerApp extends EventEmitter {
   async start() {
     if (!isLoopback(this.cfg.host) && !(this.cfg.allow || []).length) this.log(`WARNING: pool listens on ${this.cfg.host} with no allowlist: any computer that can reach this machine may connect. Use --allow 192.168.1.0/24 (your LAN) or --host 127.0.0.1.`);
     await this.sha.listen(); if (this.scrypt) await this.scrypt.listen(); if (this.kaw) await this.kaw.listen();
+    if (this.status) { await this.status.listen(); this.log(`status page http://${this.cfg.statusHost}:${this.status.port}/ (read-only)`); }
+    if (this.pool) this.log(`POOL MODE: coinbase ${this.cfg.quaiAddress}, PPLNS window ${this.pool.windowWorkshares} workshares, fee ${this.pool.feePercent}%, ledger ${this.pool.dir}; KawPoW lane off (GPU shares cannot be verified)`);
     this.log(`stratum SHA-256 on ${this.cfg.host}:${this.sha.port}${this.scrypt ? `, Scrypt on :${this.scrypt.port}` : ''}${this.kaw ? `, KawPoW (GPU, Quai only, no merge coin) on :${this.kaw.port}` : ''}`);
     const loop = (fn, ms) => { let busy = false; const run = async () => { if (busy || this.stopped) return; busy = true; try { await fn(); } catch (e) { this.log(`poll error: ${e.message}`); } busy = false; }; run(); this.timers.push(setInterval(run, ms)); return run; };
     const pollSha = loop(() => this.#pollQuai('sha'), this.cfg.quaiPollMs);
@@ -91,7 +136,7 @@ export class MinerApp extends EventEmitter {
     }
   }
 
-  async stop() { this.stopped = true; this.wsTrigger?.stop(); this.notifier.close(); this.timers.forEach(clearInterval); await this.sha.close(); if (this.scrypt) await this.scrypt.close(); if (this.kaw) await this.kaw.close(); this.emit('stopped'); }
+  async stop() { this.stopped = true; this.wsTrigger?.stop(); this.notifier.close(); this.timers.forEach(clearInterval); await this.sha.close(); if (this.scrypt) await this.scrypt.close(); if (this.kaw) await this.kaw.close(); await this.status?.close(); this.pool?.close(); this.emit('stopped'); }
 
   async #pollQuai(kind) {
     const l = kind === 'sha' ? this.lanes.quai : this.lanes.quaiScrypt;
@@ -102,7 +147,14 @@ export class MinerApp extends EventEmitter {
     if (old && old.quairoot === t.quairoot && old.previousblockhash === t.previousblockhash && old.coinb1 === t.coinb1) return;
     // Owner rule: clean jobs only when the donor prevhash changes. A new Quai block alone refreshes non-clean (go-quai keeps work for
     // WorkSharesInclusionDepth = 3 blocks, params/protocol_params.go), so the miner keeps its partial work. cleanOnQuaiRoot: true restores the old behaviour.
-    const clean = !old || old.previousblockhash !== t.previousblockhash || (!!this.cfg.cleanOnQuaiRoot && old.quairoot !== t.quairoot);
+    if (this.cleanJobsOn === 'height') { // pool default. Measured live: quairoot (the seal hash) changes about once a second inside one Quai block, see docs/pool-research
+      const lp = this.lastPub[kind], now = Date.now();
+      const heightChanged = !old || old.previousblockhash !== t.previousblockhash || old.quaiheight !== t.quaiheight;
+      if (!heightChanged && lp && (t.curtime === lp.curtime || now - lp.at < this.cfg.minJobIntervalMs)) return; // same block: only a new signature time (every ~3 s) is worth a job, never as a flush
+      this.lastPub[kind] = { curtime: t.curtime, at: now };
+      return this.#publish(kind, heightChanged);
+    }
+    const clean = !old || old.previousblockhash !== t.previousblockhash || (this.cleanJobsOn === 'quairoot' && old.quairoot !== t.quairoot);
     this.#publish(kind, clean);
   }
 
@@ -164,7 +216,7 @@ export class MinerApp extends EventEmitter {
     return Promise.allSettled(work).then(() => this.#checkGoal());
   }
 
-  async #quaiSubmit({ job, session }, kind, hex) {
+  async #quaiSubmit({ job, session, ntime }, kind, hex) {
     const key = { sha: 'quai', scrypt: 'quaiScrypt', kawpow: 'quaiKawpow' }[kind]; const l = this.lanes[key]; l.hits++;
     if (this.cfg.dryRun) { l.last = `dry run: share met the Quai target (height ${job.height}), not submitted`; this.log(`Quai ${kind} target hit -> ${l.last}`); return; }
     const commit = kind === 'sha' && !!job.hathorActive;
@@ -176,7 +228,9 @@ export class MinerApp extends EventEmitter {
       const sname = QUAI_STATUS[status] ?? 'unknown';
       l.last = res?.duplicate ? 'node already had this submission (our first attempt got through, only its answer was lost); payment is not confirmed by this client' : `node accepted the submission (status ${sname}, hash ${res?.hash ?? '?'}); payment is not confirmed by this client`;
       const links = quaiLinks({ hash: res?.hash, address: this.cfg.quaiAddress });
-      this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: res?.hash ?? null, number: res?.number ?? null, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, address: this.cfg.quaiAddress, links });
+      const tf = job.signatureTime != null && ntime != null ? +timeFactor({ algo: kind === 'scrypt' ? 'scrypt' : 'sha', ntime, signatureTime: job.signatureTime }).toFixed(4) : null; // the node's age discount for this share (headerchain.go CalculateTimeDiscountedShareReward)
+      const round = this.pool && res?.hash && !res?.duplicate ? this.pool.recordRound({ lane: kind, hash: res.hash, status, height: job.quaiHeight ?? job.height, endpoint: job.quaiEndpoint }) : null;
+      this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: res?.hash ?? null, number: res?.number ?? null, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, address: this.cfg.quaiAddress, ntimeAgeSec: tf != null ? ntime - job.signatureTime : null, timeFactor: tf, roundId: round?.id ?? null, links });
       this.notifier.push({ title: `Quai ${kind} ${status === 2 ? 'BLOCK' : 'workshare'} accepted`, body: `height ${job.quaiHeight ?? job.height} status ${sname} (node accepted; payment not confirmed)\n${links.join('\n')}`, tag: status === 2 ? 'tada,tada' : 'tada' });
       if (kind === 'sha') this.guard.record({ commit, accepted: true });
     } catch (e) {
@@ -212,7 +266,8 @@ export class MinerApp extends EventEmitter {
     const workers = [];
     for (const [srv, algo] of [[this.sha, 'SHA-256'], [this.scrypt, 'Scrypt'], [this.kaw, 'KawPoW']]) {
       if (!srv) continue;
-      for (const s of srv.sessions.values()) if (s.authorized) workers.push({ algo, worker: s.worker, remote: s.remote, diff: s.diff, hashrate: srv.hashrate(s, now), accepted: s.accepted, rejected: s.rejected, lastShare: s.lastShare });
+      for (const s of srv.sessions.values()) if (s.authorized) workers.push({ algo, worker: s.worker, address: s.address, remote: s.remote, diff: s.diff, hashrate: srv.hashrate(s, now), hashrate1m: srv.hashrate(s, now, 60_000), hashrate15m: srv.hashrate(s, now, 900_000),
+        accepted: s.accepted, rejected: s.rejected, stale: s.stale ?? 0, invalid: s.invalid ?? 0, bestDiff: s.bestDiff ?? 0, sharesPerMin: s.window.filter(([t]) => now - t < 60_000).length, avgTimeFactor: s.tfN ? +(s.tfSum / s.tfN).toFixed(4) : null, lastShare: s.lastShare });
     }
     const shaRate = workers.filter((w) => w.algo === 'SHA-256').reduce((a, w) => a + w.hashrate, 0);
     const scRate = workers.filter((w) => w.algo === 'Scrypt').reduce((a, w) => a + w.hashrate, 0);
@@ -230,6 +285,7 @@ export class MinerApp extends EventEmitter {
       lanes: this.lanes, hathorJob: this.sha.current ? { active: this.sha.current.hathorActive, skip: this.sha.current.hathorSkipReason } : null, est, guard: this.guard.toJSON(), goal: this.cfg.goal, networkAccepted: this.accepted(), logs: this.logs.slice(-6) };
     const px = this.prices?.peek() ?? null;
     snap.hathorPayout = this.cfg.hathorPayout;
+    snap.version = VERSION; snap.mode = this.mode; snap.pool = this.pool?.snapshot() ?? null; snap.rpc = this.quai.up?.health?.() ?? null; snap.submissions = this.proofs.entries.slice(-20);
     snap.earnings = estimateEarnings(snap, { quaiEur: px?.quaiEur ?? null, htrEur: px?.htrEur ?? null, workshareReward: this.workshareReward, hathorSharePct: this.cfg.hathorPayout === 'own' ? 100 : HATHOR_MINER_SHARE_PERCENT });
     return snap;
   }

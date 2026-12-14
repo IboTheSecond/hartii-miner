@@ -120,8 +120,8 @@ export class KawServer extends EventEmitter {
     if (nd) { s.diff = nd; this.#sendTarget(s); this.emit('log', `kawpow vardiff ${s.worker}: ${+nd.toPrecision(4)}`); }
   }
 
-  hashrate(s, now = this.now()) {
-    const w = s.window.filter(([t]) => now - t < 300_000); if (w.length < 2) return 0;
+  hashrate(s, now = this.now(), windowMs = 300_000) {
+    const w = s.window.filter(([t]) => now - t < windowMs); if (w.length < 2) return 0;
     return w.reduce((a, [, d]) => a + d * this.hashesPerDiff, 0) / (Math.max(30_000, now - w[0][0]) / 1000);
   }
 }

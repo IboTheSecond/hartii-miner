@@ -1,6 +1,6 @@
 # Hartii Miner
 
-Open source (MIT), zero dependencies, Node 20+. A small mining pool that runs on your own machine. Your ASICs and GPUs connect to it and it feeds them Quai work straight from the public Quai RPC. You do not need to run a Quai node and nothing in Quai has to be forked.
+Open source (MIT), zero dependencies, Node 20+. Since 0.4.0 it can also run as a **pool for other miners** (`mode: "pool"`, see "Run a pool"); solo stays the default. A small mining pool that runs on your own machine. Your ASICs and GPUs connect to it and it feeds them Quai work straight from the public Quai RPC. You do not need to run a Quai node and nothing in Quai has to be forked.
 
 | Your hardware | Port | What the hash earns |
 |---|---|---|
@@ -109,7 +109,7 @@ Facts below come from reading the Quai docs and go-quai source; check the cited 
 
 ## Lock bonus (coinbase lockup)
 
-go-quai pays a bonus when a coinbase is locked for 3, 6 or 12 months (multipliers 1.035, 1.10 and 1.25 in the first-year parameters; the current decaying figures can be lower and are not verified here). The lock byte is chosen **by the node when it builds the block body**. The public `quai_getBlockTemplate` calls the node with lock 0 hard-coded; only go-quai's built-in stratum passes a per-worker `lock=` from the password. A miner using the public RPC cannot set it, so Hartii Miner does not offer per-worker `lock=N`. To use it you need your own go-quai node started with `--node.coinbase-lockup` (and a lockup contract address), and then to point `quaiRpc` at that node. No claim of a bonus is made anywhere else in this program.
+go-quai pays a bonus when a coinbase is locked for 3, 6 or 12 months (multipliers 1.035, 1.10 and 1.25 in the first-year parameters; the current decaying figures can be lower and are not verified here). The lock byte is chosen **by the node when it builds the block body**. The public `quai_getBlockTemplate` calls the node with lock 0 hard-coded; only go-quai's built-in stratum passes a per-worker `lock=` from the password. A miner using the public RPC cannot set it, so Hartii Miner does not offer per-worker `lock=N`. Source: go-quai `quai_api.go` `GetBlockTemplate` (the request struct has no lock field, it calls `GetPendingHeader(powId, coinbase, []byte{}, 0)`) and `core/slice.go` `GetPendingHeader` (`lock != 0` is the only branch that sets one). The bonus formula is `params.CalculateLockupByteRewardsMultiple`: first year 1.035 / 1.10 / 1.25, decaying linearly to 1.00218 / 1.00625 / 1.01562 over years 1 to 5; computed from the formula (`lockupBonusPct`, tested) it is +2.81% / +8.03% / +20.06% at block 11.6M and falls every day. The reward itself stays locked for the whole period (3, 6 or 12 months; 2 weeks of blocks at lock 0). To use it you need your own go-quai node started with `--node.coinbase-lockup` (and a lockup contract address), and then to point `quaiRpc` at that node. No claim of a bonus is made anywhere else in this program.
 
 ## What this program contacts (and what it sends)
 
@@ -153,7 +153,7 @@ Nothing about your workers, hashrate or config is sent anywhere. There is no tel
   "quaiRpc": ["https://rpc.quai.network/cyprus1"],
   "hathorNode": ["https://node1.mainnet.hathor.network/v1a", "https://node2.mainnet.hathor.network/v1a"],
   "port": 3333, "scryptPort": 3334, "kawpowPort": 3335,
-  "hathor": true, "scrypt": true, "kawpow": true,
+  "mode": "solo", "hathor": true, "scrypt": true, "kawpow": true,
   "hathorPayout": "hartii",
   "hathorGuard": "ab",
   "allow": ["192.168.1.0/24"],
@@ -163,17 +163,69 @@ Nothing about your workers, hashrate or config is sent anywhere. There is no tel
 }
 ```
 
-Lists (`quaiRpc`, `hathorNode`) are tried in order with exponential backoff; a block is always submitted to the node that issued the template. `--dry-run` never submits. `--goal N` stops after N accepted network submissions. Jobs are marked clean only when the donor chain's previous hash changes; a new Quai block refreshes work without discarding it (`cleanOnQuaiRoot: true` restores the stricter old rule).
+Lists (`quaiRpc`, `hathorNode`) are tried in order with exponential backoff; a block is always submitted to the node that issued the template. `--dry-run` never submits. `--goal N` stops after N accepted network submissions. Jobs are marked clean only when the donor chain's previous hash changes; a new Quai block refreshes work without discarding it (`cleanOnQuaiRoot: true` restores the stricter old rule). Pool mode uses `cleanJobsOn: "height"` instead (see "What you are really mining").
 
 ## Under the hood
 
-- Stratum v1 with go-quai's conventions (prevhash word swap, `%08x` fields, diff 1 = 2^32 hashes for SHA, 2^16 for Scrypt), BIP320 version rolling, ntime window of the job time (or now) plus 30 s, 3 s stale grace after a clean job, hashrate-based vardiff (retarget after 3 shares or 20 s, at most 16x per step).
+- Stratum v1 with go-quai's conventions (prevhash word swap, `%08x` fields, diff 1 = 2^32 hashes for SHA, 2^16 for Scrypt), BIP320 version rolling, ntime window of the job time (or now) plus 30 s, 3 s stale grace after a clean job (pool mode: 10 s, but never more than 2 Quai heights behind), hashrate-based vardiff (retarget after 3 shares or 20 s, at most 16x per step).
 - Quai: `quai_getBlockTemplate` with the algorithm inside `rules` (a top-level powType is ignored by the node and returns a KawPoW template), submit to `quai_submitShaBlock`, `quai_submitScryptBlock` or `quai_submitKawpowBlock`.
 - Hathor: `get_block_template?capabilities=mergedmining`, `Hath` + base block hash in the free coinbase push, the merged-mined block posted to `submit_block` when a share also meets the Hathor target.
 
 ## Payout list (for the owner)
 
 `node scripts/hathor-payouts.mjs [--csv]` is read-only: it lists merge-mined blocks paid to the Hartii address, reads each tag, and prints per Quai address the HTR found, 10% of it, the QUAI equivalent and the block ids. It never signs or sends.
+
+## What you are really mining
+
+Read this before you point hash at it. Sources are go-quai files (main branch, read 2026-12-14) and live RPC fields from the same day; details and the numbers are in [docs/pool-research-2026-12-14.md](docs/pool-research-2026-12-14.md).
+
+- The "sha" template is a **Bitcoin Cash format block** (live height about 981,700 = the BCH height, the coinbase carries the `fabe6d6d` aux-PoW marker) and the "scrypt" template a **Litecoin format block**
+  (`quai_api.go` `GetBlockTemplate`: rules `sha` selects `SHA_BCH`, `scrypt` selects `Scrypt`; `core/core.go` `SubmitBlock` decodes the 80-byte BCH or LTC header). This is Quai's SOAP: hash done on a donor-chain format is
+  counted by Quai as a **workshare**.
+- You earn **QUAI**, not BCH, LTC or DOGE. The parent-chain coinbase outputs are part of the template Quai signs and re-checks on submit, so they cannot be pointed at you. This code never submits a donor-chain block.
+  Whether the Scrypt template also merge-mines Dogecoin was not verified here.
+- The template `target` is the **workshare threshold** itself (`core/headerchain.go` `UncleWorkShareClassification`: `powHash < 2^256 / difficulty`). Every hash below it is a counted workshare (submit status 1);
+  SHA and Scrypt submissions are never "blocks". There is nothing above it to chase. Live: one workshare needs about 1.3e17 hashes (a 200 TH/s rig: one every ~11 minutes) and pays about 6.7 QUAI.
+- **The reward is locked.** A workshare is paid by a coinbase ETX a few blocks after inclusion and released by the protocol `ConversionLockPeriod` = 241,920 blocks later (about 17 days at the measured 6 s block time) for the default
+  lockup byte 0 (`core/state_processor.go` `RedeemLockedQuai`). A pool operator pays out of float or waits.
+- **Share age costs money.** The node scales a share's reward by its age against the template's signature time: full up to 3 s, 70% at 30 s (SHA) or 18 s (Scrypt) (`CalculateTimeDiscountedShareReward`). The signature time ticks every ~3 s.
+  The pool records the factor of every accepted node submission in `proofs.jsonl` and averages it per worker (`TF` column).
+- **Stale shares:** the node still accepts and includes shares built on a template up to 3 Quai blocks old (`WorkShareDistance`, inclusion depth 3, 4 after prime block 1,330,000), so a flush is rarely needed. Measured live, the
+  template's seal hash changes about once a second inside one Quai block. Solo already refreshes without flushing (clean only when the donor prevhash changes; `cleanOnQuaiRoot` restores the flush-on-every-seal-hash rule), which agrees with this. Pool mode defaults to `cleanJobsOn: "height"`: flush on a new Quai block, at most one non-flushing refresh per signature tick, nothing for seal-hash-only changes.
+- **Lockup bonus (+2.81% / +8.03% / +20.06% at block 11.6M, shrinking daily) cannot be chosen through the public RPC**: see "Lock bonus" below. There is no `lock` option here on purpose.
+- **Not proven on mainnet until a real ASIC share is accepted by the node.** Everything above was verified by reading go-quai and by read-only calls to the public RPC; no share from this code has been accepted yet, so the submit path,
+  the hash returned by the node (used to find the reward), the ASIC's reaction to the job policy and its ntime behaviour are open.
+
+## Run a pool
+
+Pool mode lets other people point their ASICs at your machine. Read the risks first: **you hold the miners' money.** Every reward lands in one wallet (`poolAddress`), locked for about 17 days, and you pay the miners by hand.
+Nothing in this code signs or sends a transaction.
+
+```
+node src/cli.mjs init --pool           # writes ~/.hartii-miner/config.json with an EMPTY poolAddress on purpose (KawPoW and Hathor lanes are off in pool mode)
+# edit poolAddress (a Quai Cyprus-1 address you control), poolFeePercent if you want to change the 1% default
+node src/cli.mjs start --mode pool
+node src/cli.mjs pool-status           # workers, PPLNS window, rounds, last submissions (read-only)
+node scripts/quai-payouts.mjs          # who is owed what (read-only); add --csv or --json
+```
+
+- **Miners** connect to `stratum+tcp://<your-host>:3333` (SHA-256) or `:3334` (Scrypt) with the username `<their Quai address>.<worker>` (password `x` for automatic difficulty). A username without a valid Cyprus-1
+  Quai-ledger address is refused (a Qi-ledger address would be paid in Qi; a mixed-case address with a wrong checksum is a typo and is refused too). The worker name is cut to letters, digits, `-` and `_`.
+- **Accounting:** every accepted pool share is appended to `shares.jsonl` (weight in "workshare equivalents": SHA and Scrypt shares are comparable). When the node accepts a workshare (status 1) a **round** is appended to `rounds.jsonl`
+  (fsynced) with each address's part of the newest `pplnsWindowWorkshares` (default 2) workshares of work, and the fee in force. Files rotate by size (64 MiB, nothing is deleted), survive a crash (a torn last line is skipped) and
+  are replayed on restart, so accepted work is never lost and a workshare hash is never paid twice.
+- **Fee:** `POOL_FEE_PERCENT` in `src/constants.mjs` (1), overridable with `poolFeePercent`. It is copied into each round.
+- **Payouts:** `node scripts/quai-payouts.mjs` reads the rounds, finds each workshare's real reward on-chain (the coinbase ETX that carries the workshare hash), and prints per address the QUAI owed after the fee, split into redeemable and
+  still locked, with the block at which it unlocks. Rounds whose reward it cannot find are listed as `pending` or `not-found` and are never guessed (`--assume-reward` exists and labels its numbers ASSUMED; `--no-chain` prints shares only).
+  `--mark-paid [--tx <hash>] [--include-locked] [--min <QUAI>]` appends to a local `paid.jsonl` only, so a pair is not listed twice; it never touches the chain.
+- **What to expect:** a pool does not raise expected income per hash. A 200 TH/s rig already earns about 130 workshares a day alone; the pool helps smaller rigs (1 TH/s: one workshare per ~36 hours) by smoothing luck, and costs the fee.
+- **Safety in pool mode:** the limits of "LAN pool security" apply (allowlist, caps, line size, message rate, idle and unauthenticated deadlines), with 16 connections per IP instead of 64. On top: an IP with 100 invalid shares in a minute is banned for 10 minutes (`banInvalidShares`), fixed `d=` difficulties are capped at the chain's workshare difficulty, and jobs more than 2 Quai heights behind (`maxJobHeightLag`) are stale. The status page (`127.0.0.1:3380`) is read-only (GET only, host-header checked, strict CSP); there is no remote admin. Use `--allow` when only known machines should connect.
+- **KawPoW (GPU) is solo-only.** The pool cannot recompute a KawPoW mix hash without the DAG, so a GPU share's difficulty is whatever the miner claims and a miner can grind the claimed mix for cheap fake shares; paying PPLNS on that would pay for work nobody did. The lane is off in pool mode. Its target is also a different number (`CalculateKawpowShareDiff`, a workshare is `<=` that target, and a status-0 `sub` tier exists there): docs/pool-research-2026-12-14.md section 7.
+- **First run checklist:** (1) run solo with one ASIC until `hartii-miner proofs` shows a node-accepted workshare (status "valid") and note its `hash`; (2) a few blocks later look for a coinbase ETX whose `input` ends with that hash
+  in `quai_getBlockByNumber(<height>.., true).outboundEtxs` (this is the link `quai-payouts` relies on and it is unverified); (3) run pool mode with only your own ASIC under a second address, check `quai-payouts` finds the reward;
+  (4) only then take outside miners.
+
+Config keys (all optional unless noted): `mode` (`solo` | `pool`), `poolAddress` (pool, required), `poolFeePercent`, `pplnsWindowWorkshares`, `dataDir`, `statusHost` / `statusPort`, `cleanJobsOn` (`donor` = the solo default, `quairoot`, `height` = the pool default), `minJobIntervalMs`, `staleGraceMs` (pool: 10 s), `maxJobHeightLag` (2), `banInvalidShares`, and the existing `allow` / `limits`. For an own Quai node, put it first in `quaiRpc` and set `quaiWs`.
 
 ## Other merge-mined coins (researched, not added)
 
@@ -186,6 +238,7 @@ Hathor stays the only extra lane. Details, endpoints checked and numbers: [docs/
 - The Quai payee is whatever the RPC node puts in the template (see Trust above); the client cannot check it offline.
 - If a submit's first answer is lost and the retry meets "already known", the log says the node already had it (we cannot tell which tier it was).
 - Never seen: a real Scrypt ASIC, a real KawPoW GPU, or an accepted mainnet block with the Hathor commitment.
-- The relationship between the template `target` and Quai's workshare/block tiers is not documented; we submit when the hash meets `target` and let the node classify it.
+- The SHA and Scrypt template `target` is the workshare threshold itself (strict `<`, status 1, never a block): go-quai `core/headerchain.go` `UncleWorkShareClassification` and `core/slice.go` `ReceiveWorkShare`. The node refuses about 1 in 20,000 target hits because it rounds the target up slightly. KawPoW differs (`<=` against `CalculateKawpowShareDiff`, a `sub` tier below it); see docs/pool-research-2026-12-14.md.
+- Pool mode and its payout tool have never seen a real ASIC share or a real reward ETX; see the first-run checklist under "Run a pool".
 
 MIT, Hartii Labs.
