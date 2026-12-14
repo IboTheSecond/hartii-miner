@@ -10,6 +10,7 @@
 //   Quai-only layout (no Hathor address): extranonce1 = 4, extranonce2 = 4,
 //     coinb2' = 4 zero bytes (pad) + pool tag (30 bytes) + coinb2 minus its first 30 bytes   (same trick as go-quai stratum)
 import { rev, swapWords } from '../lib/btc.mjs';
+import { compareCoinbases } from '../quai/coinbase-check.mjs';
 import { MAGIC, MAX_MERKLE_PATH, baseHash, targetForWeight } from '../hathor/block.mjs';
 
 export const POOL_TAG = '/hartii-miner/';
@@ -24,7 +25,7 @@ const padHex = (ascii, bytes) => Buffer.concat([Buffer.from(ascii), Buffer.alloc
  * @param {object|null} p.hathor parsed Hathor template (src/hathor/block.mjs parseTemplate) or null
  * @param {boolean} p.hathorEnabled a Hathor payout address is configured (selects the coinbase layout)
  */
-export function buildJob({ id, quai, hathor, hathorEnabled, tag = POOL_TAG }) {
+export function buildJob({ id, quai, hathor, hathorEnabled, commit = true, tag = POOL_TAG }) {
   const cb1 = Buffer.from(quai.coinb1, 'hex');
   const branchDisplay = quai.merklebranch;
   const branchNatural = branchDisplay.map((h) => rev(h).toString('hex'));
@@ -32,10 +33,17 @@ export function buildJob({ id, quai, hathor, hathorEnabled, tag = POOL_TAG }) {
 
   let hathorActive = false, hathorSkipReason = null;
   if (hathorEnabled) {
-    if (!hathor) hathorSkipReason = 'no-template';
+    if (!commit) hathorSkipReason = 'guard';
+    else if (!hathor) hathorSkipReason = 'no-template';
     else if (branchDisplay.length > MAX_MERKLE_PATH) hathorSkipReason = 'merkle-path-too-long';
     else if (cb1.indexOf(MAGIC) !== -1) hathorSkipReason = 'magic-in-coinbase-head';
     else hathorActive = true;
+    if (hathorActive) { // static structure gate: same parse as go-quai, same bytes outside the free push
+      const orig = Buffer.from(quai.coinb1 + '00'.repeat(12) + quai.coinb2, 'hex');
+      const cand = Buffer.from(quai.coinb1 + Buffer.concat([MAGIC, baseHash(hathor)]).toString('hex') + '0000' + '00000000' + coinb2Rest, 'hex');
+      const chk = compareCoinbases(orig, cand);
+      if (!chk.ok) { hathorActive = false; hathorSkipReason = `structure-check: ${chk.problems[0]}`; }
+    }
   }
 
   const prevNatural = rev(quai.previousblockhash).toString('hex');

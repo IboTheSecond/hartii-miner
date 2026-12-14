@@ -3,20 +3,26 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { MinerApp } from './app.mjs';
-import { configPath, statusPath, loadConfig, writeConfig, EXAMPLE_CONFIG, isQuaiAddress } from './config.mjs';
+import { configPath, statusPath, proofsPath, guardPath, loadConfig, writeConfig, EXAMPLE_CONFIG, isQuaiAddress } from './config.mjs';
 import { BANNER_LINE, HARTII_HATHOR_ADDRESS, HATHOR_MINER_SHARE_PERCENT, DEFAULT_TEST_QUAI_ADDRESS, DEFAULTS } from './constants.mjs';
 import { renderTable } from './ui.mjs';
 import { htrBalance } from './hathor/balance.mjs';
 import { selftest } from './selftest.mjs';
+import { HathorGuard } from './guard.mjs';
+import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
 
 const USAGE = `hartii-miner <command> [options]
   init                     write ~/.hartii-miner/config.json (edit quaiAddress!)
   start [options]          run the local pool (SHA-256 :3333, Scrypt :3334)
   status                   show the last status of a running miner + Hartii Hathor address balance
+  guard [reset]            show the no-leak guard state of the Hathor lane (reset re-enables a tripped lane)
+  proofs                   print the last real network finds from proofs.jsonl
+  profit [--sha 100 ...]   live profitability & stale-loss breakdown (SHA, Scrypt, KawPoW, Hathor, RSK, Lockup)
   test                     offline self-test with the bundled CPU miner
 options for start:
   --config <file>          config path (default ~/.hartii-miner/config.json)
   --quai <0x address>      your Quai payout address
+  --ws <wss://...>         optional Quai WebSocket URL for instant newHeads template refresh
   --port <n> --scrypt-port <n> --host <ip>
   --goal <n|forever>       stop after n network submissions accepted by Quai/Hathor nodes (default forever)
   --no-hathor  --no-scrypt  --dry-run (never submit)  --plain (no screen redraw)`;
@@ -42,6 +48,7 @@ async function start() {
   if (args.port) cfg.port = Number(args.port);
   if (args['scrypt-port']) cfg.scryptPort = Number(args['scrypt-port']);
   if (args.host) cfg.host = args.host;
+  if (args.ws) cfg.quaiWs = args.ws;
   if (args['no-hathor']) cfg.hathor = false;
   if (args['no-scrypt']) cfg.scrypt = false;
   if (args['dry-run']) cfg.dryRun = true;
@@ -52,6 +59,7 @@ async function start() {
   if (cfg.scrypt !== false) cfg.scrypt = true;
 
   console.log(`Hartii Miner 0.2.0 (MIT, open source, no pool fee)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${cfg.hathor ? BANNER_LINE : 'Hathor lane is OFF (Quai only).'}\n  Hathor payout address (Hartii, public): ${HARTII_HATHOR_ADDRESS}; blocks carry your Quai address as the on-chain tag so Hartii can pay your ${HATHOR_MINER_SHARE_PERCENT}%.`);
+  cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath();
   const app = new MinerApp(cfg);
   await app.start();
   const tty = process.stdout.isTTY && !args.plain;
@@ -88,6 +96,22 @@ switch (cmd) {
   }
   case 'start': await start(); break;
   case 'status': await status(); break;
+  case 'guard': {
+    const g = new HathorGuard({ file: args.config ? null : guardPath() });
+    if (args._[1] === 'reset') { g.reset(); console.log('guard reset: the Hathor lane runs its A/B trial again.'); }
+    console.log(JSON.stringify(g.toJSON(), null, 1)); break;
+  }
+  case 'proofs': {
+    let t = ''; try { t = readFileSync(proofsPath(), 'utf8'); } catch { /* none yet */ }
+    console.log(t ? t.trim().split('\n').slice(-Number(args.n || 20)).join('\n') : 'no proofs yet (a proof is written only when a node answers a real submit).'); break;
+  }
+  case 'profit': {
+    const p = await fetchLiveProfit({
+      quaiRpc: loadConfig(args.config || configPath()).quaiRpc || DEFAULTS.quaiRpc,
+      shaTHs: Number(args.sha || 100), scryptGHs: Number(args.scrypt || 10), kawpowMHs: Number(args.kawpow || 100),
+    });
+    console.log(args.json ? JSON.stringify(p, null, 1) : renderProfitTable(p)); break;
+  }
   case 'test': { const r = await selftest(); process.exit(r.ok ? 0 : 1); break; }
   default: console.log(USAGE); process.exit(cmd ? 2 : 0);
 }

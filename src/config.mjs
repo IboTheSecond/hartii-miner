@@ -5,6 +5,8 @@ import { DEFAULT_TEST_QUAI_ADDRESS, DEFAULTS } from './constants.mjs';
 
 export const homeDir = () => process.env.HARTII_MINER_HOME || join(homedir(), '.hartii-miner');
 export const configPath = () => join(homeDir(), 'config.json');
+export const proofsPath = () => join(homeDir(), 'proofs.jsonl');
+export const guardPath = () => join(homeDir(), 'guard.json');
 export const statusPath = () => join(homeDir(), 'status.json');
 
 export const EXAMPLE_CONFIG = {

@@ -4,10 +4,14 @@ import { spawn } from 'node:child_process';
 import { sha256d, rev } from './lib/btc.mjs';
 import { DEFAULTS, HARTII_HATHOR_ADDRESS } from './constants.mjs';
 import { QuaiClient } from './quai/client.mjs';
+import { QuaiWsTrigger } from './quai/ws-trigger.mjs';
 import { HathorClient, quaiTag } from './hathor/client.mjs';
 import { buildAuxPow, serializeBlock } from './hathor/block.mjs';
 import { buildJob } from './pool/jobs.mjs';
 import { StratumServer } from './pool/server.mjs';
+import { HathorGuard } from './guard.mjs';
+import { ProofLog, QUAI_STATUS, quaiLinks, hathorLink } from './proofs.mjs';
+import { Notifier } from './notify.mjs';
 
 const lane = () => ({ templates: 0, lastTemplateAt: 0, height: null, hits: 0, submitted: 0, accepted: 0, rejected: 0, errors: 0, last: 'nothing submitted yet', target: null });
 
@@ -23,11 +27,15 @@ export class MinerApp extends EventEmitter {
     this.tag = quaiTag(this.cfg.quaiAddress);
     this.quai = quai || new QuaiClient({ rpc: this.cfg.quaiRpc });
     this.hathorClient = hathor || new HathorClient({ node: this.cfg.hathorNode });
-    this.sha = new StratumServer({ algo: 'sha256', host: this.cfg.host, port: this.cfg.port, en1Size: this.cfg.hathor ? 2 : 4, startDifficulty: this.cfg.startDifficulty });
+    this.sha = new StratumServer({ algo: 'sha256', host: this.cfg.host, port: this.cfg.port, en1Size: this.cfg.hathor ? 2 : 4, startDifficulty: this.cfg.startDifficulty, staleGraceMs: this.cfg.staleGraceMs });
     this.scrypt = this.cfg.scrypt ? new StratumServer({ algo: 'scrypt', host: this.cfg.host, port: this.cfg.scryptPort, en1Size: 4, startDifficulty: Math.max(0.001, this.cfg.startDifficulty / 65536) }) : null;
     this.lanes = { quai: lane(), quaiScrypt: lane(), hathor: lane() };
     this.tpl = { sha: null, scrypt: null, hathor: null }; this.jobSeq = 0; this.logs = []; this.timers = []; this.stopped = false; this.started = Date.now();
     this.hathorKey = ''; this.hathorAt = 0;
+    this.proofs = new ProofLog(this.cfg.proofsFile ?? null);
+    this.notifier = new Notifier({ command: this.cfg.notify?.command ?? null, minGapMs: this.cfg.notifyMinGapMs ?? 60_000 });
+    this.guard = new HathorGuard({ file: this.cfg.guardFile ?? null, mode: this.cfg.hathorGuard ?? 'ab', proveAfter: this.cfg.guardProveAfter ?? 3, onEvent: (e) => this.#guardEvent(e) });
+    this.wsTrigger = null;
     for (const [srv, name] of [[this.sha, 'sha'], [this.scrypt, 'scrypt']]) {
       if (!srv) continue;
       srv.on('candidate', (c) => this.#candidate(c, name === 'sha' ? 'sha' : 'scrypt'));
@@ -41,13 +49,17 @@ export class MinerApp extends EventEmitter {
   async start() {
     await this.sha.listen(); if (this.scrypt) await this.scrypt.listen();
     this.log(`stratum SHA-256 on ${this.cfg.host}:${this.sha.port}${this.scrypt ? `, Scrypt on :${this.scrypt.port}` : ''}`);
-    const loop = (fn, ms) => { let busy = false; const run = async () => { if (busy || this.stopped) return; busy = true; try { await fn(); } catch (e) { this.log(`poll error: ${e.message}`); } busy = false; }; run(); this.timers.push(setInterval(run, ms)); };
-    loop(() => this.#pollQuai('sha'), this.cfg.quaiPollMs);
-    if (this.scrypt) loop(() => this.#pollQuai('scrypt'), this.cfg.quaiPollMs);
+    const loop = (fn, ms) => { let busy = false; const run = async () => { if (busy || this.stopped) return; busy = true; try { await fn(); } catch (e) { this.log(`poll error: ${e.message}`); } busy = false; }; run(); this.timers.push(setInterval(run, ms)); return run; };
+    const pollSha = loop(() => this.#pollQuai('sha'), this.cfg.quaiPollMs);
+    const pollScrypt = this.scrypt ? loop(() => this.#pollQuai('scrypt'), this.cfg.quaiPollMs) : null;
     if (this.cfg.hathor) loop(() => this.#pollHathor(), this.cfg.hathorPollMs);
+    if (this.cfg.quaiWs) {
+      this.wsTrigger = new QuaiWsTrigger({ url: this.cfg.quaiWs, onHead: () => { pollSha(); pollScrypt?.(); }, onLog: (m) => this.log(m) });
+      this.wsTrigger.start();
+    }
   }
 
-  async stop() { this.stopped = true; this.timers.forEach(clearInterval); await this.sha.close(); if (this.scrypt) await this.scrypt.close(); this.emit('stopped'); }
+  async stop() { this.stopped = true; this.wsTrigger?.stop(); this.notifier.close(); this.timers.forEach(clearInterval); await this.sha.close(); if (this.scrypt) await this.scrypt.close(); this.emit('stopped'); }
 
   async #pollQuai(kind) {
     const l = kind === 'sha' ? this.lanes.quai : this.lanes.quaiScrypt;
@@ -56,13 +68,19 @@ export class MinerApp extends EventEmitter {
     l.templates++; l.lastTemplateAt = Date.now(); l.height = t.height; l.target = t.target;
     const old = this.tpl[kind]; this.tpl[kind] = t;
     if (old && old.quairoot === t.quairoot && old.previousblockhash === t.previousblockhash && old.coinb1 === t.coinb1) return;
-    this.#publish(kind, !old || old.previousblockhash !== t.previousblockhash);
+    const clean = !old || old.previousblockhash !== t.previousblockhash || old.quairoot !== t.quairoot;
+    this.#publish(kind, clean);
   }
 
   async #pollHathor() {
     const l = this.lanes.hathor;
     let t;
-    try { t = await this.hathorClient.getTemplate({ address: this.cfg.hathorAddress, tag: this.tag }); } catch (e) { l.errors++; this.tpl.hathor = null; throw e; }
+    try { t = await this.hathorClient.getTemplate({ address: this.cfg.hathorAddress, tag: this.tag }); } catch (e) {
+      l.errors++;
+      const maxStale = this.cfg.hathorMaxStaleMs ?? 25_000;
+      if (this.tpl.hathor && Date.now() - this.hathorAt > maxStale) this.tpl.hathor = null;
+      throw e;
+    }
     l.templates++; l.lastTemplateAt = Date.now(); l.height = t.height;
     const key = t.parents.map((p) => p.toString('hex')).join('');
     const stale = Date.now() - this.hathorAt > 20_000;
@@ -76,50 +94,69 @@ export class MinerApp extends EventEmitter {
     const quai = this.tpl[kind]; if (!quai) return;
     const srv = kind === 'sha' ? this.sha : this.scrypt;
     const hathorOn = kind === 'sha' && this.cfg.hathor;
-    const job = buildJob({ id: (++this.jobSeq).toString(16).padStart(8, '0'), quai, hathor: hathorOn ? this.tpl.hathor : null, hathorEnabled: hathorOn });
+    const seq = ++this.jobSeq;
+    const job = buildJob({ id: seq.toString(16).padStart(8, '0'), quai, hathor: hathorOn ? this.tpl.hathor : null, hathorEnabled: hathorOn, commit: this.guard.armForJob(seq) });
     if (hathorOn && !job.hathorActive && this.#lastSkip !== job.hathorSkipReason) { this.#lastSkip = job.hathorSkipReason; this.log(`Hathor lane off for this job: ${job.hathorSkipReason}`); }
+    job.quaiEndpoint = quai.endpoint ?? null; job.hathorEndpoint = job.hathorActive ? this.tpl.hathor.endpoint ?? null : null;
     srv.setJob(job, clean);
   }
   #lastSkip = null;
 
-  async #candidate(c, kind) {
-    const { job, header, coinbase } = c;
-    if (c.quaiHit) {
-      const l = kind === 'sha' ? this.lanes.quai : this.lanes.quaiScrypt; l.hits++;
-      const hex = QuaiClient.blockHex(header, coinbase);
-      if (this.cfg.dryRun) l.last = `dry run: share met the Quai target (height ${job.height}), not submitted`;
-      else {
-        l.submitted++;
-        try {
-          const res = await this.quai.submit(kind, hex);
-          l.accepted++; l.last = `node accepted the submission (status ${res?.status ?? '?'}, hash ${res?.hash ?? '?'}); payment is not confirmed by this client`;
-          this.#notify(`Quai ${kind} submit accepted`, `height ${job.quaiHeight ?? job.height}${res?.hash ? ` https://quaiscan.io/block/${res.hash}` : ''} (node accepted; payment not confirmed)`);
-        } catch (e) { l.rejected++; l.last = `node rejected: ${e.message}`; }
-      }
-      this.log(`Quai ${kind} target hit -> ${this.lanes[kind === 'sha' ? 'quai' : 'quaiScrypt'].last}`);
-      this.#checkGoal();
-    }
-    if (c.hathorHit && job.hathor) {
-      const l = this.lanes.hathor; l.hits++;
-      if (this.cfg.dryRun) l.last = 'dry run: share met the Hathor target, not submitted';
-      else {
-        l.submitted++;
-        try {
-          const aux = buildAuxPow({ header, coinbase, baseHash: job.hathor.baseHash, merklePathDisplay: job.branchDisplay });
-          const ok = await this.hathorClient.submit(serializeBlock(job.hathor.tpl, aux));
-          if (ok) { l.accepted++; l.last = 'fullnode accepted the merged-mined block'; this.#notify('Hathor block accepted', `https://explorer.hathor.network/transaction/${rev(sha256d(header)).toString('hex')}`); } else { l.rejected++; l.last = 'fullnode returned false (stale or invalid)'; }
-        } catch (e) { l.rejected++; l.last = `fullnode error: ${e.message}`; }
-      }
-      this.log(`Hathor target hit -> ${this.lanes.hathor.last}`);
-      this.#checkGoal();
-    }
+  #guardEvent(e) {
+    if (e.type === 'tripped') {
+      const msg = `NO-LEAK GUARD TRIPPED: Hathor lane DISABLED to protect Quai income. ${e.reason}. Re-enable only with "hartii-miner guard reset".`;
+      this.log(msg); this.proofs.append({ kind: 'guard-tripped', reason: e.reason, commit: e.commit, control: e.control });
+      this.notifier.push({ title: 'Hartii Miner: Hathor lane DISABLED', body: msg, tag: 'warning', urgent: true });
+      if (this.tpl.sha) this.#publish('sha', false);
+    } else this.log(`no-leak guard: ${e.from} -> ${e.to} (commitment submits accepted ${e.commit.accepted}, refused for structure ${e.commit.structure}; control accepted ${e.control.accepted})`);
   }
 
-  /** Optional owner notification (config notify.command = ["node", "/path/notify.mjs"]); called with title, body, tag. No shell, no secrets. */
-  #notify(title, body) {
-    let cmd = this.cfg.notify?.command; if (!cmd) return;
-    if (typeof cmd === 'string') cmd = cmd.split(' ');
-    try { spawn(cmd[0], [...cmd.slice(1), title, body, 'tada'], { stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref(); } catch { /* notification is best effort */ }
+  #candidate(c, kind) {
+    const { job } = c;
+    const work = [];
+    if (c.quaiHit) work.push(this.#quaiSubmit(c, kind));
+    if (c.hathorHit && job.hathor) work.push(this.#hathorSubmit(c));
+    return Promise.allSettled(work).then(() => this.#checkGoal());
+  }
+
+  async #quaiSubmit({ job, header, coinbase, session }, kind) {
+    const key = kind === 'sha' ? 'quai' : 'quaiScrypt'; const l = this.lanes[key]; l.hits++;
+    if (this.cfg.dryRun) { l.last = `dry run: share met the Quai target (height ${job.height}), not submitted`; this.log(`Quai ${kind} target hit -> ${l.last}`); return; }
+    const commit = !!job.hathorActive;
+    l.submitted++;
+    try {
+      const res = await this.quai.submit(kind, QuaiClient.blockHex(header, coinbase), job.quaiEndpoint);
+      l.accepted++;
+      const status = res?.status == null ? null : Number(res.status);
+      const sname = QUAI_STATUS[status] ?? 'unknown';
+      l.last = `node accepted the submission (status ${sname}, hash ${res?.hash ?? '?'}); payment is not confirmed by this client`;
+      const links = quaiLinks({ hash: res?.hash, address: this.cfg.quaiAddress });
+      this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: res?.hash ?? null, number: res?.number ?? null, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, address: this.cfg.quaiAddress, links });
+      this.notifier.push({ title: `Quai ${kind} ${status === 2 ? 'BLOCK' : 'workshare'} accepted`, body: `height ${job.quaiHeight ?? job.height} status ${sname} (node accepted; payment not confirmed)\n${links.join('\n')}`, tag: status === 2 ? 'tada,tada' : 'tada' });
+      this.guard.record({ commit, accepted: true });
+    } catch (e) {
+      l.rejected++; l.last = `node rejected: ${e.message}`;
+      const r = this.guard.record({ commit, accepted: false, error: e.message });
+      this.proofs.append({ kind: 'quai-rejected', lane: kind, outcome: 'rejected', error: String(e.message).slice(0, 300), reasonClass: r.class, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null });
+    }
+    this.log(`Quai ${kind} target hit -> ${l.last}`);
+  }
+
+  async #hathorSubmit({ job, header, coinbase }) {
+    const l = this.lanes.hathor; l.hits++;
+    if (this.cfg.dryRun) { l.last = 'dry run: share met the Hathor target, not submitted'; this.log(`Hathor target hit -> ${l.last}`); return; }
+    l.submitted++;
+    try {
+      const aux = buildAuxPow({ header, coinbase, baseHash: job.hathor.baseHash, merklePathDisplay: job.branchDisplay });
+      const ok = await this.hathorClient.submit(serializeBlock(job.hathor.tpl, aux), job.hathorEndpoint);
+      const hash = rev(sha256d(header)).toString('hex');
+      if (ok) {
+        l.accepted++; l.last = 'fullnode accepted the merged-mined block';
+        this.proofs.append({ kind: 'hathor-block', lane: 'hathor', outcome: 'accepted', hash, links: [hathorLink(hash)], height: job.hathor.tpl.height ?? null });
+        this.notifier.push({ title: 'Hathor block accepted', body: hathorLink(hash), tag: 'tada,tada', urgent: true });
+      } else { l.rejected++; l.last = 'fullnode returned false (stale or invalid)'; this.proofs.append({ kind: 'hathor-rejected', lane: 'hathor', outcome: 'rejected', hash }); }
+    } catch (e) { l.rejected++; l.last = `fullnode error: ${e.message}`; }
+    this.log(`Hathor target hit -> ${l.last}`);
   }
 
   accepted() { return Object.values(this.lanes).reduce((a, l) => a + l.accepted, 0); }
@@ -144,6 +181,6 @@ export class MinerApp extends EventEmitter {
     return { at: now, uptimeSec: Math.round((now - this.started) / 1000), quaiAddress: this.cfg.quaiAddress, hathorAddress: this.cfg.hathor ? this.cfg.hathorAddress : null,
       ports: { sha: this.sha.port, scrypt: this.scrypt?.port ?? null }, workers, shaHashrate: shaRate, scryptHashrate: scRate,
       shares: { accepted: this.sha.totals.accepted + (this.scrypt?.totals.accepted ?? 0), rejected: this.sha.totals.rejected + (this.scrypt?.totals.rejected ?? 0), reasons: { ...this.sha.totals.reasons } },
-      lanes: this.lanes, hathorJob: this.sha.current ? { active: this.sha.current.hathorActive, skip: this.sha.current.hathorSkipReason } : null, est, goal: this.cfg.goal, networkAccepted: this.accepted(), logs: this.logs.slice(-6) };
+      lanes: this.lanes, hathorJob: this.sha.current ? { active: this.sha.current.hathorActive, skip: this.sha.current.hathorSkipReason } : null, est, guard: this.guard.toJSON(), goal: this.cfg.goal, networkAccepted: this.accepted(), logs: this.logs.slice(-6) };
   }
 }
