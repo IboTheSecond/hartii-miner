@@ -21,7 +21,7 @@ function scan() {
   const { header, target } = job;
   const top = target >> 224n;
   let hashes = 0;
-  const batch = 50_000;
+  const batch = 5_000; // small batches so a new job is picked up within milliseconds
   const stop = Math.min(job.start + batch, job.end);
   for (let n = job.start; n < stop; n++) {
     header.writeUInt32LE(n >>> 0, 76);

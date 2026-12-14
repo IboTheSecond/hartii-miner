@@ -92,8 +92,10 @@ function dispatch() {
   const header = rev(job.version) + swapWords(job.prevhash) + root.toString('hex') + rev(job.ntime) + rev(job.nbits) + '00000000';
   const target = DIFF1 * 1_000_000n / BigInt(Math.max(1, Math.round(difficulty * 1_000_000)));
   const jobKey = `${job.id}:${en2}`;
-  live.clear();
+  // Keep the last few jobs: workers finish their current batch on the old job before switching,
+  // and the pool still accepts shares for a job it has not expired.
   live.set(jobKey, { job, en2 });
+  while (live.size > 16) live.delete(live.keys().next().value);
   const span = Math.floor(0x100000000 / threads);
   workers.forEach((w, k) => w.postMessage({ type: 'job', jobKey, header, target: '0x' + target.toString(16), start: k * span, end: k === threads - 1 ? 0x100000000 : (k + 1) * span }));
 }
