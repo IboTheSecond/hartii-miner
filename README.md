@@ -11,7 +11,7 @@ Open source (MIT), zero dependencies, Node 20+. It is a small mining pool that r
 ## The deal, in plain words (nothing hidden)
 
 - Quai: no fee. The `coinbase` of the Quai template is your address.
-- Hathor: every client mines Hathor to ONE built-in Hartii address, `HG4Frrn5xoZw93d3ZRoB6rfKnaqJoEiKz1`. Each Hathor block your machines find carries your Quai address in its public `data` field (`hm1` + the 20 address bytes). Anyone can read who found a block on-chain.
+- Hathor: every client mines Hathor to ONE built-in Hartii address, `HS7GBbGjgXMgkqZ9Jhb8deSfNkuiv1QuQK`. Each Hathor block your machines find carries your Quai address in its public `data` field (`hm1` + the 20 address bytes). Anyone can read who found a block on-chain.
 - You earn 10% of the HTR your own blocks found, paid in QUAI by Hartii at the HTR/QUAI price at payout time. The percentage is one constant: `HATHOR_MINER_SHARE_PERCENT` in `src/constants.mjs`. The payout is a manual, owner-signed transfer: no automatic payments exist in this code.
 - Be realistic: the Hathor bonus is a tiny lottery at today's prices. A Hathor block needs about 7e20 hashes; even a rented 200 TH/s rig has roughly a 1% chance in 10 hours, and at about 0.002 USD per HTR the expected bonus is worth almost nothing. Quai is the real lane.
 - A laptop CPU earns nothing. The built-in CPU miner exists only to test the pool.

@@ -25,7 +25,7 @@ export const buildCoinbase = (coinb1, en1, en2, coinb2) => Buffer.from(coinb1 + 
  */
 export function merkleRoot(coinbase, branchNatural) {
   let h = sha256d(coinbase);
-  for (const b of branchNatural) h = sha256d(Buffer.concat([h, Buffer.from(b, 'hex')]));
+  for (const b of branchNatural) h = sha256d(Buffer.concat([h, Buffer.isBuffer(b) ? b : Buffer.from(b, 'hex')]));
   return h;
 }
 
