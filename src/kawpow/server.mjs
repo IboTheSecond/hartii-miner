@@ -18,10 +18,10 @@ const HEX = (v, n) => typeof v === 'string' && new RegExp(`^(0x)?[0-9a-fA-F]{${n
 const strip = (v) => v.replace(/^0x/i, '');
 
 export class KawServer extends EventEmitter {
-  constructor({ host = '0.0.0.0', port = 3335, startDifficulty = 0.05, minDifficulty = 0.001, maxDifficulty = 2 ** 32, vardiffTargetPerMin = 15, vardiffRetargetMs = 30_000, maxJobs = 16, staleGraceMs = 4000, now = () => Date.now(), limits = {} } = {}) {
+  constructor({ host = '0.0.0.0', port = 3335, startDifficulty = 0.05, minDifficulty = 0.001, maxDifficulty = 2 ** 32, vardiffTargetPerMin = 15, vardiffRetargetMs = 30_000, maxJobs = 16, maxSeenPerJob = 16384, staleGraceMs = 4000, now = () => Date.now(), limits = {} } = {}) {
     super();
     this.policy = new ConnPolicy({ now, ...limits });
-    Object.assign(this, { host, port, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, staleGraceMs, now });
+    Object.assign(this, { host, port, startDifficulty, minDifficulty, maxDifficulty, vardiffTargetPerMin, vardiffRetargetMs, maxJobs, maxSeenPerJob, staleGraceMs, now });
     this.sessions = new Map(); this.jobs = new Map(); this.current = null; this.nextSid = 1; this.server = null;
     this.totals = { accepted: 0, rejected: 0, staleAccepted: 0, reasons: {}, started: Date.now() };
   }
@@ -74,7 +74,14 @@ export class KawServer extends EventEmitter {
         if (this.current) this.#sendJob(s, true); return;
       }
       case 'mining.suggest_difficulty': { const d = Number(m.params?.[0]); if (!s.fixedDiff && Number.isFinite(d) && d > 0) s.diff = Math.min(this.maxDifficulty, Math.max(this.minDifficulty, d)); return this.#reply(s, m.id, true); }
-      case 'eth_submitHashrate': return this.#reply(s, m.id, true);
+      case 'eth_submitHashrate': {
+        const raw = m.params?.[0];
+        if (typeof raw === 'string' && /^0x[0-9a-fA-F]{1,16}$/.test(raw)) {
+          const hr = Number(BigInt(raw));
+          if (Number.isFinite(hr) && hr >= 0) s.reportedHashrate = hr;
+        }
+        return this.#reply(s, m.id, true);
+      }
       case 'mining.submit': return this.#submit(s, m);
       default: if (m.id != null) this.#reply(s, m.id, null, [20, `Unknown method ${String(m.method).slice(0, 40)}`]);
     }
@@ -98,10 +105,13 @@ export class KawServer extends EventEmitter {
     const job = this.jobs.get(jobId);
     if (!job || (job.expiresAt && this.now() > job.expiresAt)) return this.#reject(s, m.id, 21, 'Job not found (stale)');
     if (typeof nonceHex !== 'string' || !/^(0x)?[0-9a-fA-F]{1,16}$/.test(nonceHex) || !HEX(mixHex, 64)) return this.#reject(s, m.id, 20, 'malformed submit');
-    let n = strip(nonceHex);
+    let n = strip(nonceHex).toLowerCase();
     if (n.length < 16) n = (n.length === 16 - s.en1.length ? s.en1 + n : n.padStart(16, '0')); // miners that submit only the part after the extranonce
     const nonce = BigInt('0x' + n), mix = Buffer.from(strip(mixHex), 'hex');
-    const key = `${n}:${strip(mixHex)}`; if (job.seen.has(key)) return this.#reject(s, m.id, 22, 'Duplicate share'); job.seen.add(key);
+    // Case-normalized nonce dedup + bounded FIFO memory cap (prevents duplicate bypass and RAM exhaustion)
+    if (job.seen.has(n)) return this.#reject(s, m.id, 22, 'Duplicate share');
+    job.seen.add(n);
+    while (job.seen.size > this.maxSeenPerJob) job.seen.delete(job.seen.values().next().value);
     const digest = finalDigest(job.headerHash, nonce, mix), value = digestToBig(digest);
     const chainHit = value <= job.quaiTarget;
     if (chainHit) this.emit('candidate', { session: s, job, nonce, mix, value });

@@ -33,6 +33,30 @@ tick();setInterval(tick,3000);`;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const hostName = (h) => String(h || '').replace(/:\d+$/, '').toLowerCase();
 
+export function formatPrometheus(s) {
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const sh = s?.shares || {};
+  return [
+    '# TYPE hartii_miner_uptime_seconds gauge',
+    `hartii_miner_uptime_seconds ${num(s?.uptimeSec)}`,
+    '# TYPE hartii_miner_hashrate_hs gauge',
+    `hartii_miner_hashrate_hs{lane="sha256"} ${num(s?.shaHashrate)}`,
+    `hartii_miner_hashrate_hs{lane="scrypt"} ${num(s?.scryptHashrate)}`,
+    `hartii_miner_hashrate_hs{lane="kawpow"} ${num(s?.kawpowHashrate)}`,
+    '# TYPE hartii_miner_shares_total counter',
+    `hartii_miner_shares_total{result="accepted"} ${num(sh.accepted)}`,
+    `hartii_miner_shares_total{result="rejected"} ${num(sh.rejected)}`,
+    `hartii_miner_shares_total{result="stale_accepted"} ${num(sh.staleAccepted)}`,
+    '# TYPE hartii_miner_network_accepted_total counter',
+    `hartii_miner_network_accepted_total ${num(s?.networkAccepted)}`,
+    '# TYPE hartii_miner_workers_active gauge',
+    `hartii_miner_workers_active ${Array.isArray(s?.workers) ? s.workers.length : 0}`,
+    '# TYPE hartii_miner_lmt_locked_workers gauge',
+    `hartii_miner_lmt_locked_workers ${num(s?.lmt?.activeLockedWorkers)}`,
+    '',
+  ].join('\n');
+}
+
 export class StatusServer {
   constructor({ host = '127.0.0.1', port = 3380, getSnapshot, version = '' } = {}) { Object.assign(this, { host, port, getSnapshot, version }); this.server = null; }
 
@@ -47,6 +71,8 @@ export class StatusServer {
     if (path === '/app.js') return send(200, 'text/javascript; charset=utf-8', JS);
     if (path === '/app.css') return send(200, 'text/css; charset=utf-8', CSS);
     if (path === '/api/status') { try { return send(200, 'application/json', JSON.stringify(this.getSnapshot())); } catch (e) { return send(500, 'text/plain', 'snapshot failed'); } }
+    if (path === '/metrics') { try { return send(200, 'text/plain; version=0.0.4; charset=utf-8', formatPrometheus(this.getSnapshot())); } catch (e) { return send(500, 'text/plain', 'metrics failed'); } }
+    if (path === '/health') return send(200, 'text/plain; charset=utf-8', 'ok\n');
     return send(404, 'text/plain', 'not found');
   }
 
