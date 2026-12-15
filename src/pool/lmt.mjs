@@ -1,5 +1,6 @@
 // Liquid Mining Tranches (LMT / UnlockDesk) accounting and Stratum credential parsing for hartii-miner.
 // Pure BigInt wei maths aligned 1:1 with UnlockDesk.sol and src/editorial/unlock/unlockMath.js.
+import { lockupBonusPct, LOCKUP_BLOCKS } from '../quai/rewards.mjs';
 
 export const BPS = 10000n;
 export const WEI = 10n ** 18n;
@@ -8,7 +9,27 @@ export const DEFAULT_EPOCH_BLOCKS = 50000;
 export const BLOCK_SECONDS_EST = 5;
 
 export const LOCK_MONTHS = Object.freeze({ 0: 0, 1: 3, 2: 6, 3: 12 });
-export const LOCK_BONUS_BPS = Object.freeze({ 0: 0, 1: 288, 2: 823, 3: 2058 });
+
+/**
+ * Lock bonus in bps for a reward minted at `mintHeight` with lock byte `lockByte`.
+ * go-quai applies params.CalculateLockupByteRewardsMultiple at the REDEEM height (mint + LockupByteToBlockDepth),
+ * not at the mint height: verified on mainnet 2026-12-14 (locks that matured that day paid the multiple of their
+ * redeem height). The multiple decays every block, so the bonus of a lock started today is lower than the
+ * "+20.06%" a 12-month lock maturing today receives. Example: minted at 11,621,711 -> +2.61% / +6.87% / +14.20%.
+ */
+export function lockBonusBps(lockByte, mintHeight) {
+  if (!(lockByte >= 1 && lockByte <= 3)) return 0;
+  const h = Number(mintHeight);
+  if (!Number.isFinite(h) || h < 0) throw new Error('lockBonusBps needs the mint block height');
+  const redeem = h + LOCKUP_BLOCKS[lockByte];
+  return Math.max(0, Math.floor(lockupBonusPct(lockByte, redeem) * 100));
+}
+
+/** Wall-clock days a lock lasts: LockupByteToBlockDepth assumes 5 s blocks; real blocks were ~6.2-6.4 s on 2026-12-14. */
+export function lockDays(lockByte, blockSeconds = 6.4) {
+  if (!(lockByte >= 1 && lockByte <= 3)) return 0;
+  return +((LOCKUP_BLOCKS[lockByte] * blockSeconds) / 86400).toFixed(1);
+}
 
 /**
  * Parse Stratum password flags for difficulty (`d=`), LMT lock tier (`lock=0..3` or `3m/6m/12m`),
@@ -37,8 +58,8 @@ export function parsePasswordOptions(pw) {
 }
 
 /** Max discount (bps) at which selling a locked tranche now breaks even against unlocked mining. */
-export function breakEvenDiscountBps(lockByte) {
-  const b = BigInt(LOCK_BONUS_BPS[lockByte] ?? 0);
+export function breakEvenDiscountBps(lockByte, mintHeight) {
+  const b = BigInt(lockBonusBps(lockByte, mintHeight));
   if (b <= 0n) return 0;
   return Number((b * BPS) / (BPS + b));
 }
@@ -52,16 +73,16 @@ export function discountPriceWei(faceWei, discountBps) {
 }
 
 /** Total locked face value (wei) = baseWei * (10000 + bonusBps) / 10000. */
-export function lockedFaceWei(baseWei, lockByte) {
+export function lockedFaceWei(baseWei, lockByte, mintHeight) {
   const base = BigInt(baseWei);
-  const b = BigInt(LOCK_BONUS_BPS[lockByte] ?? 0);
+  const b = BigInt(lockBonusBps(lockByte, mintHeight));
   if (base < 0n) throw new Error('baseWei must be non-negative');
   return (base * (BPS + b)) / BPS;
 }
 
 /** Instant cash value per 1,000 QUAI base reward under `lockByte` and market `discountBps`. */
-export function instantCashPer1000Quai(lockByte, discountBps) {
-  const b = BigInt(LOCK_BONUS_BPS[lockByte] ?? 0);
+export function instantCashPer1000Quai(lockByte, discountBps, mintHeight) {
+  const b = BigInt(lockBonusBps(lockByte, mintHeight));
   const d = BigInt(discountBps);
   if (d < 0n || d >= BPS) throw new Error('invalid discountBps');
   return (1000n * WEI * (BPS + b) * (BPS - d)) / (BPS * BPS);
@@ -76,7 +97,14 @@ export function epochForBlock(height, epochBlocks = DEFAULT_EPOCH_BLOCKS) {
 
 /** Tracks live worker LMT preferences and accumulates UnlockDesk-ready epoch tranches. */
 export class LmtTrancheBook {
-  constructor({ deskAddress = null, epochBlocks = DEFAULT_EPOCH_BLOCKS } = {}) {
+  /**
+   * appliedLockByte: the lock byte the work the pool hands out ACTUALLY carries. The public quai_getBlockTemplate
+   * builds lock-0 work (GetPendingHeader(powId, coinbase, []byte{}, 0)), so it is 0 unless quaiRpc is your own
+   * go-quai node started with --node.coinbase-lockup N (config nodeLockByte). A worker asking for lock=3 on lock-0
+   * work gets NO bonus; the book records the request but never counts a bonus that is not applied.
+   */
+  constructor({ deskAddress = null, epochBlocks = DEFAULT_EPOCH_BLOCKS, appliedLockByte = 0 } = {}) {
+    this.appliedLockByte = Number(appliedLockByte) || 0;
     this.deskAddress = deskAddress;
     this.epochBlocks = Math.max(1, Number(epochBlocks) || DEFAULT_EPOCH_BLOCKS);
     this.tranches = new Map(); // key: `${miner}|${lockByte}|${epoch}`
@@ -93,7 +121,11 @@ export class LmtTrancheBook {
         miner,
         lockByte,
         lockMonths: LOCK_MONTHS[lockByte],
-        bonusBps: LOCK_BONUS_BPS[lockByte],
+        lockDays: lockDays(lockByte),
+        mintHeight: Number(height) || 0,
+        bonusApplies: lockByte === this.appliedLockByte,
+        bonusBps: lockByte === this.appliedLockByte ? lockBonusBps(lockByte, height) : 0,
+        requestedBonusBps: lockBonusBps(lockByte, height),
         epoch,
         autoSellFloorBps,
         shares: 0,
@@ -101,7 +133,7 @@ export class LmtTrancheBook {
         networkHits: 0,
         estimatedBaseWei: 0n,
         estimatedFaceWei: 0n,
-        breakEvenDiscountBps: breakEvenDiscountBps(lockByte),
+        breakEvenDiscountBps: lockByte === this.appliedLockByte ? breakEvenDiscountBps(lockByte, height) : 0,
         floorCashWei: 0n,
         deskAddress: this.deskAddress,
         updatedAt: Date.now(),
@@ -114,26 +146,32 @@ export class LmtTrancheBook {
     if (autoSellFloorBps > 0) entry.autoSellFloorBps = autoSellFloorBps;
     if (baseRewardWei > 0n) {
       entry.estimatedBaseWei += BigInt(baseRewardWei);
-      entry.estimatedFaceWei = lockedFaceWei(entry.estimatedBaseWei, lockByte);
+      entry.estimatedFaceWei = entry.bonusApplies ? lockedFaceWei(entry.estimatedBaseWei, lockByte, entry.mintHeight) : entry.estimatedBaseWei;
       entry.floorCashWei = discountPriceWei(entry.estimatedFaceWei, entry.autoSellFloorBps || 0);
     }
     entry.updatedAt = Date.now();
     return entry;
   }
 
-  summary(sessions = []) {
+  summary(sessions = [], height = 0) {
     const lockedWorkers = [];
     for (const s of sessions) {
       if (s.authorized && (s.lockByte ?? 0) > 0) {
+        const applies = s.lockByte === this.appliedLockByte;
+        const bonus = applies ? lockBonusBps(s.lockByte, height) : 0;
+        const be = applies ? breakEvenDiscountBps(s.lockByte, height) : 0;
         lockedWorkers.push({
           worker: s.worker,
           address: s.address,
           lockByte: s.lockByte,
           lockMonths: LOCK_MONTHS[s.lockByte],
-          bonusBps: LOCK_BONUS_BPS[s.lockByte],
+          lockDays: lockDays(s.lockByte),
+          bonusApplies: applies,
+          bonusBps: bonus,
+          requestedBonusBps: lockBonusBps(s.lockByte, height),
           autoSellFloorBps: s.autoSellFloorBps ?? 0,
-          breakEvenDiscountBps: breakEvenDiscountBps(s.lockByte),
-          profitableInstant: (s.autoSellFloorBps ?? 0) <= breakEvenDiscountBps(s.lockByte),
+          breakEvenDiscountBps: be,
+          profitableInstant: applies && (s.autoSellFloorBps ?? 0) <= be,
         });
       }
     }
@@ -145,6 +183,7 @@ export class LmtTrancheBook {
     }));
     return {
       enabled: true,
+      appliedLockByte: this.appliedLockByte,
       deskAddress: this.deskAddress,
       epochBlocks: this.epochBlocks,
       activeLockedWorkers: lockedWorkers.length,

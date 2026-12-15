@@ -62,7 +62,7 @@ Nothing here was submitted to mainnet: only read-only RPC calls were made.
   constant, about 17 days at the measured 6.0 s). A pool pays from float or waits.
 - Lockup bonus: bytes 1..3 lock for 3, 6, 12 months and multiply the redeemed value by `LockupByteToRewardsMultiple` (first year 103,500 / 110,000 / 125,000 per 100,000, decaying linearly to
   100,218 / 100,625 / 101,562 over years 1..5, `params.CalculateLockupByteRewardsMultiple`; none before block `2 * BlocksPerMonth`).
-  At block 11,621,428 that is +2.81% / +8.03% / +20.06%, and it shrinks every day (`lockupBonusPct` in `src/quai/rewards.mjs`, tested against these numbers).
+  At block 11,621,428 that is +2.81% / +8.03% / +20.06%, and it shrinks every day. Correction (2026-12-15): go-quai applies the multiple at the REDEEM height, so those figures are what locks maturing at 11.6M receive; a reward mined at 11.62M and locked now pays +2.60% / +6.86% / +14.20% at redeem (`lockBonusBps` in `src/pool/lmt.mjs`) (`lockupBonusPct` in `src/quai/rewards.mjs`, tested against these numbers).
 - **Not selectable through `quai_getBlockTemplate`.** `BlockTemplateRequest` has no lock field and `GetBlockTemplate` calls `GetPendingHeader(powId, coinbase, []byte{}, 0)`; with
   `lock == 0` `Slice.GetPendingHeader` keeps the pending header's own lock, which comes from the serving node's configuration (`worker.go` `coinbaseLockup`). Live workshares
   all showed `lock: 0x0`. A `lock` option would be a lie on the public RPC, so none was added. The bonus is only reachable by running your own go-quai node with a lockup configured.

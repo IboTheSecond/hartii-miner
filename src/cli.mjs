@@ -16,7 +16,7 @@ import { runDoctor, renderDoctor } from './doctor.mjs';
 import { checkHathorAddress } from './hathor/address.mjs';
 import { HathorGuard } from './guard.mjs';
 import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
-import { LOCK_MONTHS, LOCK_BONUS_BPS, breakEvenDiscountBps } from './pool/lmt.mjs';
+import { LOCK_MONTHS, lockBonusBps, lockDays, breakEvenDiscountBps } from './pool/lmt.mjs';
 
 const USAGE = `hartii-miner <command> [options]
   init [--pool]            write ~/.hartii-miner/config.json (edit quaiAddress, or poolAddress with --pool)
@@ -167,27 +167,38 @@ switch (cmd) {
   case 'lmt': {
     let s = null;
     try { s = JSON.parse(readFileSync(statusPath(), 'utf8')); } catch { /* not running */ }
+    let height = Number(args.height);
+    if (!Number.isFinite(height) || height <= 0) {
+      try {
+        const pc = loadConfig(args.config || configPath());
+        const r = await fetch((Array.isArray(pc.quaiRpc) ? pc.quaiRpc[0] : pc.quaiRpc) || DEFAULTS.quaiRpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'quai_blockNumber', params: [] }), signal: AbortSignal.timeout(10_000) });
+        height = Number((await r.json()).result);
+      } catch { height = NaN; }
+    }
+    if (!Number.isFinite(height) || height <= 0) { console.log('Could not read the current Quai block height. Pass --height <block>.'); process.exitCode = 1; break; }
     const tiers = [1, 2, 3].map((b) => ({
       lockByte: b,
       months: LOCK_MONTHS[b],
-      bonusBps: LOCK_BONUS_BPS[b],
-      breakEvenDiscountBps: breakEvenDiscountBps(b),
+      days: lockDays(b),
+      bonusBps: lockBonusBps(b, height),
+      breakEvenDiscountBps: breakEvenDiscountBps(b, height),
     }));
     if (args.json) {
-      console.log(JSON.stringify({ tiers, live: s?.lmt ?? null }, null, 2));
+      console.log(JSON.stringify({ height, tiers, live: s?.lmt ?? null }, null, 2));
       break;
     }
-    console.log('LMT (Liquid Mining Tranches / UnlockDesk) Tiers:');
+    console.log(`Lock bonus for a reward mined now (block ${height}), paid at the redeem height (go-quai applies the multiple there):`);
     for (const t of tiers) {
-      console.log(`  lock=${t.lockByte} (${t.months} mo)  bonus=+${(t.bonusBps / 100).toFixed(2)}%  break-even sell discount <= ${(t.breakEvenDiscountBps / 100).toFixed(2)}%`);
+      console.log(`  lock=${t.lockByte} (${t.months} mo, ~${t.days} days at 6.4 s blocks)  bonus=+${(t.bonusBps / 100).toFixed(2)}%  break-even sell discount <= ${(t.breakEvenDiscountBps / 100).toFixed(2)}%`);
     }
+    console.log('  The bonus shrinks every block. Through the public RPC the work is lock 0: a lock needs your own go-quai node (--node.coinbase-lockup N, config nodeLockByte).');
     if (s?.lmt) {
-      console.log(`\nLive pool LMTs: ${s.lmt.activeLockedWorkers} locked worker(s), ${s.lmt.trancheCount} tranche(s)`);
+      console.log(`\nLive pool LMTs: ${s.lmt.activeLockedWorkers} locked worker(s), ${s.lmt.trancheCount} tranche(s), applied lock ${s.lmt.appliedLockByte ?? 0}`);
       for (const tr of s.lmt.tranches) {
-        console.log(`  epoch=${tr.epoch} miner=${tr.miner} lock=${tr.lockMonths}m shares=${tr.shares} hits=${tr.networkHits} faceWei=${tr.estimatedFaceWei}`);
+        console.log(`  epoch=${tr.epoch} miner=${tr.miner} lock=${tr.lockMonths}m applied=${tr.bonusApplies ? 'yes' : 'no'} shares=${tr.shares} hits=${tr.networkHits} faceWei=${tr.estimatedFaceWei}`);
       }
     } else {
-      console.log('\nPool status not running yet. Pass password "lock=3,floor=800" from your ASIC/GPU or "hartii-miner start".');
+      console.log('\nPool status not running yet.');
     }
     break;
   }

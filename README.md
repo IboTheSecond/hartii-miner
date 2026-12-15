@@ -109,7 +109,7 @@ Facts below come from reading the Quai docs and go-quai source; check the cited 
 
 ## Lock bonus & Liquid Mining Tranches (LMTs)
 
-go-quai pays a bonus when a coinbase is locked for 3, 6 or 12 months (first-year multipliers `1.035` / `1.10` / `1.25` — `350` / `1000` / `2500` bps — decaying linearly to `1.00218` / `1.00625` / `1.01562` over years 1 to 5 via `params.CalculateLockupByteRewardsMultiple`; computed from `lockupBonusPct`, +2.81% / +8.03% / +20.06% at block 11.6M). Because the public `quai_getBlockTemplate` builds lock-0 blocks (`GetPendingHeader(powId, coinbase, []byte{}, 0)`), full coinbase lockup mining uses your own go-quai node started with `--node.coinbase-lockup` or an `UnlockDesk` LMT market.
+go-quai pays a bonus when a coinbase is locked for 3, 6 or 12 months (`params.CalculateLockupByteRewardsMultiple`: first-year multiples `1.035` / `1.10` / `1.25`, decaying linearly to `1.00218` / `1.00625` / `1.01562` over chain years 1 to 5). The multiple is applied at the **redeem** height, not the mint height (checked on mainnet 2026-12-14: locks that matured that day paid the multiple of their redeem block). So a reward mined at block 11.62M and locked now pays **+2.60% / +6.86% / +14.20%**, and that number shrinks every block. The +20.06% you may see quoted is what a 12-month lock *maturing* today receives, not what a new one earns. Lock lengths are counted in blocks that assume 5 s, so with real ~6.2-6.4 s blocks a "12-month" lock lasts about 15 months (~467 days). Because the public `quai_getBlockTemplate` builds lock-0 work (`GetPendingHeader(powId, coinbase, []byte{}, 0)`), a lock needs your own go-quai node started with `--node.coinbase-lockup N`; set `nodeLockByte` to N in the config only in that case.
 
 **Built-in LMT Tranche Tracking & CLI (`src/pool/lmt.mjs`):**
 Workers connected to ports `3333` (SHA-256), `3334` (Scrypt), or `3335` (KawPoW) can advertise their lockup tranche and auto-sell floor in their Stratum password:
@@ -118,10 +118,10 @@ Workers connected to ports `3333` (SHA-256), `3334` (Scrypt), or `3335` (KawPoW)
 -p d=65536,lock=3,floor=800
 ```
 
-- `lock=0|1|2|3` (or `lock=none|3m|6m|12m`): selects the lockup band (`0`, `3`, `6`, `12` months).
-- `floor=<bps>` (optional, `0..5000`): maximum discount in basis points (`800` = `8%`) a miner will accept when auto-selling locked tranches into open `UnlockDesk` instant-liquidity bids.
-- `node src/cli.mjs lmt [--lock 0..3] [--discount 800]`: prints the exact BigInt wei face value, break-even discount bound, instant cash yield per `1000 QUAI`, and `UnlockDesk` pricing table.
-- Pool status (`status` / `app.mjs`) computes epoch numbers (`--epoch-blocks`, default `10`) and tracks open worker shares per `(quaiAddress, lockByte, epoch)` bucket against `--unlock-desk`. No claim of a lockup bonus is made when mining on a lock-0 public RPC.
+- `lock=0|1|2|3` (or `lock=3m|6m|12m`): the lock a worker asks for. It is applied only when it equals `nodeLockByte` (the lock the pool's work really carries); otherwise the status shows the request as NOT applied and counts no bonus.
+- `floor=<bps>` (optional, `0..3000`): maximum discount in basis points (`800` = `8%`) a miner will accept when auto-selling locked tranches into open `UnlockDesk` instant-liquidity bids.
+- `node src/cli.mjs lmt [--height N] [--json]`: the bonus a reward mined now (or at block N) gets at its redeem height per lock tier, the real lock length in days, and the break-even sell discount.
+- Pool status (`status` / `app.mjs`) computes epoch numbers (config `epochBlocks`, default `50000`) and tracks open worker shares per `(quaiAddress, lockByte, epoch)` bucket against `--unlock-desk`. No claim of a lockup bonus is made when mining on a lock-0 public RPC.
 
 ## What this program contacts (and what it sends)
 
@@ -204,7 +204,7 @@ Read this before you point hash at it. Sources are go-quai files (main branch, r
   The pool records the factor of every accepted node submission in `proofs.jsonl` and averages it per worker (`TF` column).
 - **Stale shares:** the node still accepts and includes shares built on a template up to 3 Quai blocks old (`WorkShareDistance`, inclusion depth 3, 4 after prime block 1,330,000), so a flush is rarely needed. Measured live, the
   template's seal hash changes about once a second inside one Quai block. Solo already refreshes without flushing (clean only when the donor prevhash changes; `cleanOnQuaiRoot` restores the flush-on-every-seal-hash rule), which agrees with this. Pool mode defaults to `cleanJobsOn: "height"`: flush on a new Quai block, at most one non-flushing refresh per signature tick, nothing for seal-hash-only changes.
-- **Lockup bonus (+2.81% / +8.03% / +20.06% at block 11.6M, shrinking daily) cannot be chosen through the public RPC**: see "Lock bonus" below. There is no `lock` option here on purpose.
+- **Lockup bonus (+2.60% / +6.86% / +14.20% for a reward mined at block 11.62M, paid at redeem, shrinking daily) cannot be chosen through the public RPC**: see "Lock bonus" below. There is no `lock` option here on purpose.
 - **Not proven on mainnet until a real ASIC share is accepted by the node.** Everything above was verified by reading go-quai and by read-only calls to the public RPC; no share from this code has been accepted yet, so the submit path,
   the hash returned by the node (used to find the reward), the ASIC's reaction to the job policy and its ntime behaviour are open.
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 (2026-12-15)
+
+- Fix: the LMT module used fixed lock bonuses (+2.88% / +8.23% / +20.58%) taken at the mint height. go-quai applies the lock multiple at the redeem height, so a reward mined at block 11.62M and locked now pays +2.60% / +6.86% / +14.20%, shrinking every block. `lockBonusBps(lockByte, mintHeight)` now computes it from the protocol formula; `lmt` CLI reads the live height (or `--height`) and shows the real lock length in days (~467 days for "12 months").
+- Fix: a worker's `lock=` request no longer counts a bonus unless the pool's work really carries that lock (`nodeLockByte`, default 0: the public RPC builds lock-0 work). The status shows such requests as NOT applied.
+- Docs: README lock-bonus section, `floor` range (0..3000), `lock=` values and `lmt` flags match the code.
+
 ## 0.4.0 (2026-12-14)
 
 Pool mode, on top of 0.3.1. Solo stays the default and behaves as in 0.3.1 (one change that applies to both: SHA and Scrypt share hits use a strict `<`, as the node does).

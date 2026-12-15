@@ -80,7 +80,7 @@ export class MinerApp extends EventEmitter {
     this.proofs = new ProofLog(this.cfg.proofsFile ?? null);
     this.notifier = new Notifier({ command: this.cfg.notify?.command ?? null, minGapMs: this.cfg.notifyMinGapMs ?? 60_000, onError: (e) => this.log(`notify.command failed: ${e.message}`) });
     this.guard = new HathorGuard({ file: this.cfg.guardFile ?? null, mode: this.cfg.hathorGuard ?? 'ab', proveAfter: this.cfg.guardProveAfter ?? 3, onEvent: (e) => this.#guardEvent(e) });
-    this.lmt = new LmtTrancheBook({ deskAddress: this.cfg.unlockDesk ?? null, epochBlocks: this.cfg.epochBlocks ?? 50000 });
+    this.lmt = new LmtTrancheBook({ deskAddress: this.cfg.unlockDesk ?? null, epochBlocks: this.cfg.epochBlocks ?? 50000, appliedLockByte: this.cfg.nodeLockByte ?? 0 });
     this.wsTrigger = null; this.pollKaw = null;
     // public prices are read only when asked for (cfg.prices, on in the CLI); tests and offline runs make no price request
     this.prices = this.cfg.prices ? new PriceFeed({ fetchImpl: this.cfg.priceFetch }) : null; this.workshareReward = null;
@@ -314,7 +314,7 @@ export class MinerApp extends EventEmitter {
     const px = this.prices?.peek() ?? null;
     snap.hathorPayout = this.cfg.hathorPayout;
     snap.version = VERSION; snap.mode = this.mode; snap.pool = this.pool?.snapshot() ?? null; snap.rpc = this.quai.up?.health?.() ?? null; snap.submissions = this.proofs.entries.slice(-20);
-    snap.lmt = this.lmt.summary(sessionsAll);
+    snap.lmt = this.lmt.summary(sessionsAll, this.lanes?.quai?.height ?? 0);
     snap.earnings = estimateEarnings(snap, { quaiEur: px?.quaiEur ?? null, htrEur: px?.htrEur ?? null, workshareReward: this.workshareReward, hathorSharePct: this.cfg.hathorPayout === 'own' ? 100 : HATHOR_MINER_SHARE_PERCENT });
     return snap;
   }

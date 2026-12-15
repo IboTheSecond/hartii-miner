@@ -22,6 +22,7 @@ export const EXAMPLE_CONFIG = {
   kawpow: true,
   hathorPayout: 'hartii', // or 'own' together with hathorAddress: "H..."
   goal: null,
+  nodeLockByte: 0, // lock byte the work really carries. 0 with the public RPC (it builds lock-0 work). Set 1-3 ONLY if quaiRpc is your own go-quai node started with --node.coinbase-lockup 1-3
 };
 
 /** `init --pool`: poolAddress is empty on purpose. A pool whose coinbase is a forgotten placeholder would hand every miner's rewards to someone else. */
