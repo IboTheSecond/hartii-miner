@@ -1,0 +1,23 @@
+[package]
+name = "hartii-sha"
+version = "0.6.0"
+edition = "2021"
+description = "Pure-Rust hardware SHA-NI + self-patching W^X x86-64 midstate JIT SHA-256d engine for hartii-miner (Quai Network). Zero crates."
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "hartii-sha"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.test]
+opt-level = 3
