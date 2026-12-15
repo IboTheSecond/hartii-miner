@@ -14,6 +14,7 @@ import { HathorClient, quaiTag } from './hathor/client.mjs';
 import { buildAuxPow, serializeBlock } from './hathor/block.mjs';
 import { buildJob } from './pool/jobs.mjs';
 import { StratumServer } from './pool/server.mjs';
+import { LmtTrancheBook } from './pool/lmt.mjs';
 import { HathorGuard } from './guard.mjs';
 import { ProofLog, QUAI_STATUS, quaiLinks, hathorLink } from './proofs.mjs';
 import { Notifier } from './notify.mjs';
@@ -79,19 +80,31 @@ export class MinerApp extends EventEmitter {
     this.proofs = new ProofLog(this.cfg.proofsFile ?? null);
     this.notifier = new Notifier({ command: this.cfg.notify?.command ?? null, minGapMs: this.cfg.notifyMinGapMs ?? 60_000, onError: (e) => this.log(`notify.command failed: ${e.message}`) });
     this.guard = new HathorGuard({ file: this.cfg.guardFile ?? null, mode: this.cfg.hathorGuard ?? 'ab', proveAfter: this.cfg.guardProveAfter ?? 3, onEvent: (e) => this.#guardEvent(e) });
+    this.lmt = new LmtTrancheBook({ deskAddress: this.cfg.unlockDesk ?? null, epochBlocks: this.cfg.epochBlocks ?? 50000 });
     this.wsTrigger = null; this.pollKaw = null;
     // public prices are read only when asked for (cfg.prices, on in the CLI); tests and offline runs make no price request
     this.prices = this.cfg.prices ? new PriceFeed({ fetchImpl: this.cfg.priceFetch }) : null; this.workshareReward = null;
     if (this.kaw) {
       this.kaw.on('candidate', (c) => this.#quaiSubmit(c, 'kawpow', kawBlockHex(c.job, c.nonce, c.mix)).then(() => this.#checkGoal()));
       this.kaw.on('log', (m) => this.log(m));
-      this.kaw.on('authorize', (s) => { this.log(`GPU worker connected: ${s.worker} (${s.remote}) on kawpow`); this.pollKaw?.(); });
+      this.kaw.on('authorize', (s) => { this.log(`GPU worker connected: ${s.worker} (${s.remote}) on kawpow${s.lockByte ? ` [LMT lock=${s.lockByte}]` : ''}`); this.pollKaw?.(); });
     }
     for (const [srv, name] of [[this.sha, 'sha'], [this.scrypt, 'scrypt']]) {
       if (!srv) continue;
       srv.on('candidate', (c) => this.#candidate(c, name === 'sha' ? 'sha' : 'scrypt'));
+      srv.on('share', (ev) => {
+        if (ev.accepted && ev.session?.lockByte > 0) {
+          this.lmt.recordWork({
+            miner: ev.session.address || this.cfg.quaiAddress,
+            lockByte: ev.session.lockByte,
+            autoSellFloorBps: ev.session.autoSellFloorBps,
+            height: ev.height ?? this.lanes[name === 'sha' ? 'quai' : 'quaiScrypt'].height ?? 0,
+            diff: ev.diff,
+          });
+        }
+      });
       srv.on('log', (m) => this.log(m));
-      srv.on('authorize', (s) => this.log(`worker connected: ${s.worker} (${s.remote}) on ${name}`));
+      srv.on('authorize', (s) => this.log(`worker connected: ${s.worker} (${s.remote}) on ${name}${s.lockByte ? ` [LMT lock=${s.lockByte}]` : ''}`));
       srv.on('share', (e) => this.#poolShare(e, name, srv));
     }
   }
@@ -230,7 +243,18 @@ export class MinerApp extends EventEmitter {
       const links = quaiLinks({ hash: res?.hash, address: this.cfg.quaiAddress });
       const tf = job.signatureTime != null && ntime != null ? +timeFactor({ algo: kind === 'scrypt' ? 'scrypt' : 'sha', ntime, signatureTime: job.signatureTime }).toFixed(4) : null; // the node's age discount for this share (headerchain.go CalculateTimeDiscountedShareReward)
       const round = this.pool && res?.hash && !res?.duplicate ? this.pool.recordRound({ lane: kind, hash: res.hash, status, height: job.quaiHeight ?? job.height, endpoint: job.quaiEndpoint }) : null;
-      this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: res?.hash ?? null, number: res?.number ?? null, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, address: this.cfg.quaiAddress, ntimeAgeSec: tf != null ? ntime - job.signatureTime : null, timeFactor: tf, roundId: round?.id ?? null, links });
+      this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: res?.hash ?? null, number: res?.number ?? null, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, lockByte: session?.lockByte ?? 0, address: session?.address || this.cfg.quaiAddress, ntimeAgeSec: tf != null ? ntime - job.signatureTime : null, timeFactor: tf, roundId: round?.id ?? null, links });
+      if (session?.lockByte > 0) {
+        const baseWei = this.workshareReward ? BigInt(Math.round(this.workshareReward * 1e6)) * 10n ** 12n : 0n;
+        this.lmt.recordWork({
+          miner: session.address || this.cfg.quaiAddress,
+          lockByte: session.lockByte,
+          autoSellFloorBps: session.autoSellFloorBps,
+          height: job.quaiHeight ?? job.height,
+          baseRewardWei: baseWei,
+          quaiAccepted: true,
+        });
+      }
       this.notifier.push({ title: `Quai ${kind} ${status === 2 ? 'BLOCK' : 'workshare'} accepted`, body: `height ${job.quaiHeight ?? job.height} status ${sname} (node accepted; payment not confirmed)\n${links.join('\n')}`, tag: status === 2 ? 'tada,tada' : 'tada' });
       if (kind === 'sha') this.guard.record({ commit, accepted: true });
     } catch (e) {
@@ -264,10 +288,14 @@ export class MinerApp extends EventEmitter {
   /** Snapshot for the console table and the status file. */
   snapshot(now = Date.now()) {
     const workers = [];
+    const sessionsAll = [];
     for (const [srv, algo] of [[this.sha, 'SHA-256'], [this.scrypt, 'Scrypt'], [this.kaw, 'KawPoW']]) {
       if (!srv) continue;
-      for (const s of srv.sessions.values()) if (s.authorized) workers.push({ algo, worker: s.worker, address: s.address, remote: s.remote, diff: s.diff, hashrate: srv.hashrate(s, now), hashrate1m: srv.hashrate(s, now, 60_000), hashrate15m: srv.hashrate(s, now, 900_000),
-        accepted: s.accepted, rejected: s.rejected, stale: s.stale ?? 0, invalid: s.invalid ?? 0, bestDiff: s.bestDiff ?? 0, sharesPerMin: s.window.filter(([t]) => now - t < 60_000).length, avgTimeFactor: s.tfN ? +(s.tfSum / s.tfN).toFixed(4) : null, lastShare: s.lastShare });
+      for (const s of srv.sessions.values()) if (s.authorized) {
+        sessionsAll.push(s);
+        workers.push({ algo, worker: s.worker, address: s.address, remote: s.remote, diff: s.diff, lockByte: s.lockByte ?? 0, autoSellFloorBps: s.autoSellFloorBps ?? 0, hashrate: srv.hashrate(s, now), hashrate1m: srv.hashrate(s, now, 60_000), hashrate15m: srv.hashrate(s, now, 900_000),
+          accepted: s.accepted, rejected: s.rejected, stale: s.stale ?? 0, invalid: s.invalid ?? 0, bestDiff: s.bestDiff ?? 0, sharesPerMin: s.window.filter(([t]) => now - t < 60_000).length, avgTimeFactor: s.tfN ? +(s.tfSum / s.tfN).toFixed(4) : null, lastShare: s.lastShare });
+      }
     }
     const shaRate = workers.filter((w) => w.algo === 'SHA-256').reduce((a, w) => a + w.hashrate, 0);
     const scRate = workers.filter((w) => w.algo === 'Scrypt').reduce((a, w) => a + w.hashrate, 0);
@@ -286,6 +314,7 @@ export class MinerApp extends EventEmitter {
     const px = this.prices?.peek() ?? null;
     snap.hathorPayout = this.cfg.hathorPayout;
     snap.version = VERSION; snap.mode = this.mode; snap.pool = this.pool?.snapshot() ?? null; snap.rpc = this.quai.up?.health?.() ?? null; snap.submissions = this.proofs.entries.slice(-20);
+    snap.lmt = this.lmt.summary(sessionsAll);
     snap.earnings = estimateEarnings(snap, { quaiEur: px?.quaiEur ?? null, htrEur: px?.htrEur ?? null, workshareReward: this.workshareReward, hathorSharePct: this.cfg.hathorPayout === 'own' ? 100 : HATHOR_MINER_SHARE_PERCENT });
     return snap;
   }

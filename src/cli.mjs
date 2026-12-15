@@ -16,6 +16,7 @@ import { runDoctor, renderDoctor } from './doctor.mjs';
 import { checkHathorAddress } from './hathor/address.mjs';
 import { HathorGuard } from './guard.mjs';
 import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
+import { LOCK_MONTHS, LOCK_BONUS_BPS, breakEvenDiscountBps } from './pool/lmt.mjs';
 
 const USAGE = `hartii-miner <command> [options]
   init [--pool]            write ~/.hartii-miner/config.json (edit quaiAddress, or poolAddress with --pool)
@@ -24,12 +25,15 @@ const USAGE = `hartii-miner <command> [options]
   pool-status              pool mode: workers, PPLNS window, rounds, last submissions (reads the local read-only status page)
   guard [reset]            show the no-leak guard state of the Hathor lane (reset re-enables a tripped lane)
   proofs                   print the last real network finds from proofs.jsonl
+  lmt                      show LMT (UnlockDesk) lock tiers, break-even discounts & active locked tranches
   profit [--sha 100 ...]   live profitability & stale-loss breakdown (SHA, Scrypt, KawPoW, Hathor, RSK, Lockup)
   doctor                   check Node, your address, ports, Quai/Hathor nodes and template freshness
   test                     offline self-test with the bundled CPU miner
 options for start:
   --config <file>          config path (default ~/.hartii-miner/config.json)
   --quai <0x address>      your Quai payout address
+  --unlock-desk <0x...>    optional UnlockDesk contract address for LMT tranche tracking
+  --epoch-blocks <n>       blocks per UnlockDesk epoch (default 50000 mainnet, 10 Orchard)
   --ws <wss://...>         optional Quai WebSocket URL for instant newHeads template refresh
   --port <n> --scrypt-port <n> --kawpow-port <n> --host <ip>
   --mode <solo|pool>       solo (default): coinbase = your address. pool: coinbase = --pool-address, PPLNS rounds are recorded (KawPoW and Hathor lanes off)
@@ -79,6 +83,8 @@ async function start() {
   if (args.allow) cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
   if (args['max-conns']) cfg.limits = { ...(cfg.limits || {}), maxConnections: Number(args['max-conns']) };
   if (args.ws) cfg.quaiWs = args.ws;
+  if (args['unlock-desk']) cfg.unlockDesk = args['unlock-desk'];
+  if (args['epoch-blocks']) cfg.epochBlocks = Number(args['epoch-blocks']);
   if (args['no-hathor']) cfg.hathor = false;
   if (args['no-scrypt']) cfg.scrypt = false;
   if (args['dry-run']) cfg.dryRun = true;
@@ -157,6 +163,33 @@ switch (cmd) {
   case 'proofs': {
     let t = ''; try { t = readFileSync(proofsPath(), 'utf8'); } catch { /* none yet */ }
     console.log(t ? t.trim().split('\n').slice(-Number(args.n || 20)).join('\n') : 'no proofs yet (a proof is written only when a node answers a real submit).'); break;
+  }
+  case 'lmt': {
+    let s = null;
+    try { s = JSON.parse(readFileSync(statusPath(), 'utf8')); } catch { /* not running */ }
+    const tiers = [1, 2, 3].map((b) => ({
+      lockByte: b,
+      months: LOCK_MONTHS[b],
+      bonusBps: LOCK_BONUS_BPS[b],
+      breakEvenDiscountBps: breakEvenDiscountBps(b),
+    }));
+    if (args.json) {
+      console.log(JSON.stringify({ tiers, live: s?.lmt ?? null }, null, 2));
+      break;
+    }
+    console.log('LMT (Liquid Mining Tranches / UnlockDesk) Tiers:');
+    for (const t of tiers) {
+      console.log(`  lock=${t.lockByte} (${t.months} mo)  bonus=+${(t.bonusBps / 100).toFixed(2)}%  break-even sell discount <= ${(t.breakEvenDiscountBps / 100).toFixed(2)}%`);
+    }
+    if (s?.lmt) {
+      console.log(`\nLive pool LMTs: ${s.lmt.activeLockedWorkers} locked worker(s), ${s.lmt.trancheCount} tranche(s)`);
+      for (const tr of s.lmt.tranches) {
+        console.log(`  epoch=${tr.epoch} miner=${tr.miner} lock=${tr.lockMonths}m shares=${tr.shares} hits=${tr.networkHits} faceWei=${tr.estimatedFaceWei}`);
+      }
+    } else {
+      console.log('\nPool status not running yet. Pass password "lock=3,floor=800" from your ASIC/GPU or "hartii-miner start".');
+    }
+    break;
   }
   case 'profit': {
     const pc = loadConfig(args.config || configPath());

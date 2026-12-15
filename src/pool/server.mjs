@@ -6,6 +6,7 @@ import { sha256d, scryptHash, buildCoinbase, merkleRoot, buildHeader, hashToBig,
 import { notifyParams } from './jobs.mjs';
 import { ConnPolicy, normIp, validEnvelope, cleanWorker } from '../security.mjs';
 import { timeFactor } from '../quai/rewards.mjs';
+import { parsePasswordOptions } from './lmt.mjs';
 
 export const ERR = {
   OTHER: [20, 'Other/Unknown'], STALE: [21, 'Job not found (stale)'], DUP: [22, 'Duplicate share'],
@@ -98,6 +99,7 @@ export class StratumServer extends EventEmitter {
     const sid = this.nextSid++;
     const en1 = (sid & ((2 ** (8 * this.en1Size)) - 1)).toString(16).padStart(this.en1Size * 2, '0');
     const s = { sid, sock, en1, subscribed: false, authorized: false, user: null, address: '', worker: '', fixedDiff: null,
+      lockByte: 0, autoSellFloorBps: 0,
       diff: this.startDifficulty, prevDiff: null, versionMask: 0, accepted: 0, rejected: 0, lastShare: 0, since: Date.now(),
       window: [], vdStart: Date.now(), vdShares: 0, vdCredit: 0, remote: sock.remoteAddress, stale: 0, invalid: 0, bestDiff: 0, tfSum: 0, tfN: 0 };
     this.sessions.set(sid, s);
@@ -149,7 +151,8 @@ export class StratumServer extends EventEmitter {
           s.address = v.address; s.worker = cleanWorker(v.worker || worker);
         } else { s.address = address.slice(0, 64); s.worker = cleanWorker(worker); }
         s.user = String(m.params?.[0] ?? '').slice(0, 128);
-        const d = parsePassword(m.params?.[1]);
+        const { diff: d, lockByte, autoSellFloorBps } = parsePasswordOptions(m.params?.[1]);
+        s.lockByte = lockByte; s.autoSellFloorBps = autoSellFloorBps;
         if (d) { let dd = Math.min(this.maxDifficulty, Math.max(MIN_FIXED_DIFF, d)); if (this.capFixedDiff) dd = Math.min(dd, Math.max(MIN_FIXED_DIFF, this.diffCap())); s.fixedDiff = dd; s.diff = dd; } // d=1e308 or d=1e-300 from a miner must not break the share maths
         s.authorized = true;
         this.#reply(s, m.id, true);
@@ -211,7 +214,7 @@ export class StratumServer extends EventEmitter {
     if (job.signatureTime != null) { s.tfSum += timeFactor({ algo: this.algo === 'scrypt' ? 'scrypt' : 'sha', ntime, signatureTime: job.signatureTime }); s.tfN++; } // what the node's age discount pays for this share
     s.window.push([this.now(), credited]); s.vdCredit += credited; if (s.window.length > 400) s.window.shift();
     this.#reply(s, m.id, true);
-    this.emit('share', { session: s, accepted: true, diff: credited, job, algo: this.algo, stale: wasStale });
+    this.emit('share', { session: s, accepted: true, diff: credited, job, algo: this.algo, stale: wasStale, height: job.quaiHeight ?? job.height });
     this.vardiff(s);
   }
 

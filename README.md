@@ -107,9 +107,21 @@ Facts below come from reading the Quai docs and go-quai source; check the cited 
 - **Namecoin-style merged mining (NMC, SYS, ELA, Fractal) needs the `fabe6d6d` merged-mining slot.** Quai requires the merkle root in that slot to equal the seal hash on SHA, and a fixed two-leaf DOGE+Quai tree on Scrypt (go-quai `core/types/auxpow_coinbase_utils.go`, `headerchain_validation.go`). Adding those chains would need a go-quai change, and the same goes for Bellscoin and Pepecoin on Scrypt.
 - **What works without a fork:** Hathor on SHA-256, because it uses a free push in the coinbase that Quai does not look at (this is what the no-leak guard above double checks on real hardware). Rootstock has been described as possible only barely (about 41 bytes of room); it is not implemented here.
 
-## Lock bonus (coinbase lockup)
+## Lock bonus & Liquid Mining Tranches (LMTs)
 
-go-quai pays a bonus when a coinbase is locked for 3, 6 or 12 months (multipliers 1.035, 1.10 and 1.25 in the first-year parameters; the current decaying figures can be lower and are not verified here). The lock byte is chosen **by the node when it builds the block body**. The public `quai_getBlockTemplate` calls the node with lock 0 hard-coded; only go-quai's built-in stratum passes a per-worker `lock=` from the password. A miner using the public RPC cannot set it, so Hartii Miner does not offer per-worker `lock=N`. Source: go-quai `quai_api.go` `GetBlockTemplate` (the request struct has no lock field, it calls `GetPendingHeader(powId, coinbase, []byte{}, 0)`) and `core/slice.go` `GetPendingHeader` (`lock != 0` is the only branch that sets one). The bonus formula is `params.CalculateLockupByteRewardsMultiple`: first year 1.035 / 1.10 / 1.25, decaying linearly to 1.00218 / 1.00625 / 1.01562 over years 1 to 5; computed from the formula (`lockupBonusPct`, tested) it is +2.81% / +8.03% / +20.06% at block 11.6M and falls every day. The reward itself stays locked for the whole period (3, 6 or 12 months; 2 weeks of blocks at lock 0). To use it you need your own go-quai node started with `--node.coinbase-lockup` (and a lockup contract address), and then to point `quaiRpc` at that node. No claim of a bonus is made anywhere else in this program.
+go-quai pays a bonus when a coinbase is locked for 3, 6 or 12 months (first-year multipliers `1.035` / `1.10` / `1.25` — `350` / `1000` / `2500` bps — decaying linearly to `1.00218` / `1.00625` / `1.01562` over years 1 to 5 via `params.CalculateLockupByteRewardsMultiple`; computed from `lockupBonusPct`, +2.81% / +8.03% / +20.06% at block 11.6M). Because the public `quai_getBlockTemplate` builds lock-0 blocks (`GetPendingHeader(powId, coinbase, []byte{}, 0)`), full coinbase lockup mining uses your own go-quai node started with `--node.coinbase-lockup` or an `UnlockDesk` LMT market.
+
+**Built-in LMT Tranche Tracking & CLI (`src/pool/lmt.mjs`):**
+Workers connected to ports `3333` (SHA-256), `3334` (Scrypt), or `3335` (KawPoW) can advertise their lockup tranche and auto-sell floor in their Stratum password:
+
+```text
+-p d=65536,lock=3,floor=800
+```
+
+- `lock=0|1|2|3` (or `lock=none|3m|6m|12m`): selects the lockup band (`0`, `3`, `6`, `12` months).
+- `floor=<bps>` (optional, `0..5000`): maximum discount in basis points (`800` = `8%`) a miner will accept when auto-selling locked tranches into open `UnlockDesk` instant-liquidity bids.
+- `node src/cli.mjs lmt [--lock 0..3] [--discount 800]`: prints the exact BigInt wei face value, break-even discount bound, instant cash yield per `1000 QUAI`, and `UnlockDesk` pricing table.
+- Pool status (`status` / `app.mjs`) computes epoch numbers (`--epoch-blocks`, default `10`) and tracks open worker shares per `(quaiAddress, lockByte, epoch)` bucket against `--unlock-desk`. No claim of a lockup bonus is made when mining on a lock-0 public RPC.
 
 ## What this program contacts (and what it sends)
 

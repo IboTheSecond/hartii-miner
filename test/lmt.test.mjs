@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import { readFileSync } from 'node:fs';
+import { parsePasswordOptions, breakEvenDiscountBps, discountPriceWei, lockedFaceWei,
+  instantCashPer1000Quai, epochForBlock, LmtTrancheBook, WEI,
+} from '../src/pool/lmt.mjs';
+import { checkShare } from '../src/pool/server.mjs';
+import { diffToTarget } from '../src/lib/btc.mjs';
+import { MinerApp } from '../src/app.mjs';
+import { QuaiClient } from '../src/quai/client.mjs';
+import { renderTable } from '../src/ui.mjs';
+import { DEFAULT_TEST_QUAI_ADDRESS as ADDR } from '../src/constants.mjs';
+
+const fx = (f) => JSON.parse(readFileSync(new URL(`../src/fixtures/${f}`, import.meta.url), 'utf8'));
+
+function rpc(port) {
+  return new Promise((resolve) => {
+    const sock = net.connect(port, '127.0.0.1');
+    let buf = ''; const msgs = []; const waiters = [];
+    sock.setEncoding('utf8');
+    sock.on('data', (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        msgs.push(JSON.parse(buf.slice(0, i)));
+        buf = buf.slice(i + 1);
+        waiters.splice(0).forEach((w) => w());
+      }
+    });
+    const next = async (p) => {
+      for (;;) {
+        const i = msgs.findIndex(p);
+        if (i >= 0) return msgs.splice(i, 1)[0];
+        await new Promise((r) => waiters.push(r));
+      }
+    };
+    sock.on('connect', () => resolve({ send: (o) => sock.write(JSON.stringify(o) + '\n'), next, close: () => sock.destroy() }));
+  });
+}
+
+test('LMT password parser extracts d=, lock=0..3 / 3m..12m, and clamps auto-sell floor', () => {
+  assert.deepEqual(parsePasswordOptions('d=2048,lock=3,floor=900'), { diff: 2048, lockByte: 3, autoSellFloorBps: 900 });
+  assert.deepEqual(parsePasswordOptions('lock=6m;floor=99999'), { diff: null, lockByte: 2, autoSellFloorBps: 3000 });
+  assert.deepEqual(parsePasswordOptions('lock=12m'), { diff: null, lockByte: 3, autoSellFloorBps: 0 });
+  assert.deepEqual(parsePasswordOptions('x'), { diff: null, lockByte: 0, autoSellFloorBps: 0 });
+});
+
+test('LMT BigInt wei pricing matches UnlockDesk.sol floor division and break-even bounds', () => {
+  assert.equal(breakEvenDiscountBps(1), 279);
+  assert.equal(breakEvenDiscountBps(2), 760);
+  assert.equal(breakEvenDiscountBps(3), 1706);
+
+  const face = lockedFaceWei(1000n * WEI, 3);
+  assert.equal(face, 1205800000000000000000n); // 1,205.80 QUAI
+  assert.equal(discountPriceWei(face, 1000), (face * 9000n) / 10000n);
+  const cashAtBreakEven = instantCashPer1000Quai(3, breakEvenDiscountBps(3));
+  assert.ok(cashAtBreakEven >= 1000n * WEI, 'selling at break-even discount never underperforms 1,000 QUAI');
+  assert.equal(epochForBlock(100000, 50000), 3);
+});
+
+test('MinerApp tracks Stratum lock=3,floor=800 worker into LmtTrancheBook, snapshot and UI table', async () => {
+  const sha = fx('quai-sha-template.json').result;
+  sha.target = 'ff'.repeat(32);
+  const quai = new QuaiClient({
+    fetchImpl: async (_u, o) => {
+      const b = JSON.parse(o.body);
+      if (b.method === 'quai_getBlockTemplate') return { ok: true, json: async () => ({ result: sha }) };
+      return { ok: true, json: async () => ({ result: { hash: '0x' + 'aa'.repeat(32), status: 1 } }) };
+    },
+  });
+  const app = new MinerApp({
+    quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0,
+    scrypt: false, kawpow: false, hathor: false, startDifficulty: 0.0001,
+    quaiPollMs: 60_000, unlockDesk: '0x0060b2Fb609dDd55420487886D66FdC741d5677C', epochBlocks: 10,
+  }, { quai });
+  app.workshareReward = 5.0;
+  let c;
+  try {
+    await app.start();
+    await new Promise((r) => setTimeout(r, 150));
+
+    c = await rpc(app.sha.port);
+    c.send({ id: 1, method: 'mining.subscribe', params: [] });
+    await c.next((m) => m.id === 1);
+    c.send({ id: 2, method: 'mining.authorize', params: [`${ADDR}.rig7`, 'd=0.000001,lock=3,floor=800'] });
+    await c.next((m) => m.id === 2);
+    const n = (await c.next((m) => m.method === 'mining.notify')).params;
+    const job = app.sha.current;
+    const s = [...app.sha.sessions.values()][0];
+    const target = diffToTarget(s.diff, app.sha.diff1Bits);
+    let winNonce = '00000001';
+    for (let i = 1; i < 20000; i++) {
+      const hex = i.toString(16).padStart(8, '0');
+      const r = checkShare(job, { en1: s.en1, en2: '00000001', ntime: parseInt(n[7], 16), nonce: i, versionBits: null }, 0, 'sha256');
+      if (r.hashBig <= target) { winNonce = hex; break; }
+    }
+    c.send({ id: 3, method: 'mining.submit', params: [`${ADDR}.rig7`, n[0], '00000001', n[7], winNonce] });
+    const ack = await c.next((m) => m.id === 3);
+    assert.equal(ack.result, true, JSON.stringify(ack));
+    await new Promise((r) => setTimeout(r, 200));
+
+    const snap = app.snapshot();
+    assert.equal(snap.workers[0].lockByte, 3);
+    assert.equal(snap.workers[0].autoSellFloorBps, 800);
+    assert.equal(snap.lmt.activeLockedWorkers, 1);
+    assert.equal(snap.lmt.trancheCount, 1);
+    assert.equal(snap.lmt.tranches[0].networkHits, 1);
+    assert.ok(BigInt(snap.lmt.tranches[0].estimatedFaceWei) > 5n * WEI);
+
+    const table = renderTable(snap);
+    assert.match(table, /Liquid Mining Tranches/);
+    assert.match(table, /lock 12m \(\+20\.58%\)/);
+  } finally {
+    c?.close();
+    await app.stop();
+  }
+});

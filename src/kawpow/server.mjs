@@ -11,6 +11,7 @@ import { finalDigest, digestToBig, diffToTargetHex, targetToDiff, KAWPOW_DIFF1 }
 import { kawNotifyParams } from './jobs.mjs';
 import { nextDifficulty } from '../pool/vardiff.mjs';
 import { parseUser, parsePassword } from '../pool/server.mjs';
+import { parsePasswordOptions } from '../pool/lmt.mjs';
 import { ConnPolicy, normIp, validEnvelope, cleanWorker } from '../security.mjs';
 
 const HEX = (v, n) => typeof v === 'string' && new RegExp(`^(0x)?[0-9a-fA-F]{${n}}$`).test(v);
@@ -44,7 +45,7 @@ export class KawServer extends EventEmitter {
     const refusal = this.policy.admit(sock.remoteAddress);
     if (refusal) { this.emit('log', `refused ${normIp(sock.remoteAddress)}: ${refusal}`); return sock.destroy(); }
     const sid = this.nextSid++;
-    const s = { sid, sock, en1: this.#freeEn1(), subscribed: false, authorized: false, user: '', address: '', worker: '', fixedDiff: null, diff: this.startDifficulty, prevDiff: null, sentTarget: null,
+    const s = { sid, sock, en1: this.#freeEn1(), subscribed: false, authorized: false, user: '', address: '', worker: '', fixedDiff: null, lockByte: 0, autoSellFloorBps: 0, diff: this.startDifficulty, prevDiff: null, sentTarget: null,
       accepted: 0, rejected: 0, lastShare: 0, vdStart: this.now(), vdCredit: 0, vdShares: 0, window: [], remote: sock.remoteAddress };
     this.sessions.set(sid, s); sock.setNoDelay(true);
     this.policy.attach(sock, (line) => {
@@ -66,7 +67,9 @@ export class KawServer extends EventEmitter {
       case 'mining.extranonce.subscribe': return this.#reply(s, m.id, true);
       case 'mining.authorize': {
         const { address, worker } = parseUser(m.params?.[0]); s.user = String(m.params?.[0] ?? '').slice(0, 128); s.address = address.slice(0, 64); s.worker = cleanWorker(worker);
-        const d = parsePassword(m.params?.[1]); if (d) { s.fixedDiff = Math.min(this.maxDifficulty, Math.max(1e-6, d)); s.diff = s.fixedDiff; }
+        const { diff: d, lockByte, autoSellFloorBps } = parsePasswordOptions(m.params?.[1]);
+        s.lockByte = lockByte; s.autoSellFloorBps = autoSellFloorBps;
+        if (d) { s.fixedDiff = Math.min(this.maxDifficulty, Math.max(1e-6, d)); s.diff = s.fixedDiff; }
         s.authorized = true; this.#reply(s, m.id, true); this.emit('authorize', s);
         if (this.current) this.#sendJob(s, true); return;
       }

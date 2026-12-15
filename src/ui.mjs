@@ -57,6 +57,13 @@ export function renderTable(s, { balance } = {}) {
     out.push(`  measured: ${eg.rejectPct == null ? 'no shares yet' : `${eg.rejectPct.toFixed(2)}% shares rejected, ${(eg.staleAcceptedPct ?? 0).toFixed(2)}% accepted inside the stale grace`}${eg.networkRejectPct == null ? '' : `; ${eg.networkRejectPct.toFixed(0)}% of network submits refused`}`);
   }
   if (balance) out.push(`  Hartii Hathor address ${balance.address}: ${balance.htr.toFixed(2)} HTR (public explorer, read-only)`);
+  if (s.lmt?.activeLockedWorkers || s.lmt?.trancheCount) {
+    out.push('');
+    out.push(`Liquid Mining Tranches (LMT / UnlockDesk): ${s.lmt.activeLockedWorkers} locked worker(s), ${s.lmt.trancheCount} epoch tranche(s)`);
+    for (const w of s.lmt.lockedWorkers) {
+      out.push(`  worker ${pad(w.worker, 14)} lock ${w.lockMonths}m (+${(w.bonusBps / 100).toFixed(2)}%)  break-even <= ${(w.breakEvenDiscountBps / 100).toFixed(2)}%  floor ${w.autoSellFloorBps ? `${(w.autoSellFloorBps / 100).toFixed(2)}%` : 'manual'}`);
+    }
+  }
   if (s.logs?.length) { out.push(''); out.push(...s.logs.map((l) => printable(l))); }
   return out.join('\n');
 }
