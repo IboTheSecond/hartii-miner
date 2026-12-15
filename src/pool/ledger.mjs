@@ -45,8 +45,11 @@ export class JsonlLedger {
   rotate() {
     this.flush(); closeSync(this.fd);
     const ts = new Date(this.now()).toISOString().replace(/[:.]/g, '-');
-    let target = join(this.dir, `${this.name}-${ts}.jsonl`);
-    while (existsSync(target)) target = join(this.dir, `${this.name}-${ts}-${++this.seq}.jsonl`);
+    let target;
+    do {
+      const seq = String(++this.seq).padStart(6, '0');
+      target = join(this.dir, `${this.name}-${ts}-${seq}.jsonl`);
+    } while (existsSync(target));
     renameSync(this.file, target);
     this.#open();
   }
