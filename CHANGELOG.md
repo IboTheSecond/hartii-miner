@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 (2026-12-15)
+
+- Fix: LMT tranches on a desk use go-quai's contract-layout lock, where the bonus is applied at the MINT block (state_processor.go: CalculateCoinbaseValueWithLockup before vm.AddNewLock) and fixed: +20.06% for a 12-month lock at 11.62M. 0.4.1 applied the plain-lock redeem-height rule (+14.20%) to every tranche. `lockBonusBps(lockByte, mintHeight, { contractLayout })` now covers both (default: contract layout); `lmt` shows both.
+
 ## 0.4.1 (2026-12-15)
 
 - Fix: the LMT module used fixed lock bonuses (+2.88% / +8.23% / +20.58%) taken at the mint height. go-quai applies the lock multiple at the redeem height, so a reward mined at block 11.62M and locked now pays +2.60% / +6.86% / +14.20%, shrinking every block. `lockBonusBps(lockByte, mintHeight)` now computes it from the protocol formula; `lmt` CLI reads the live height (or `--height`) and shows the real lock length in days (~467 days for "12 months").

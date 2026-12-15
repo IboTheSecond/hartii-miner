@@ -62,7 +62,7 @@ export function renderTable(s, { balance } = {}) {
     out.push(`Liquid Mining Tranches (LMT / UnlockDesk): ${s.lmt.activeLockedWorkers} locked worker(s), ${s.lmt.trancheCount} epoch tranche(s)`);
     for (const w of s.lmt.lockedWorkers) {
       out.push(w.bonusApplies
-        ? `  worker ${pad(w.worker, 14)} lock ${w.lockMonths}m (~${w.lockDays} days, +${(w.bonusBps / 100).toFixed(2)}% at redeem)  break-even <= ${(w.breakEvenDiscountBps / 100).toFixed(2)}%  floor ${w.autoSellFloorBps ? `${(w.autoSellFloorBps / 100).toFixed(2)}%` : 'manual'}`
+        ? `  worker ${pad(w.worker, 14)} lock ${w.lockMonths}m (~${w.lockDays} days, +${(w.bonusBps / 100).toFixed(2)}% fixed at mint)  break-even <= ${(w.breakEvenDiscountBps / 100).toFixed(2)}%  floor ${w.autoSellFloorBps ? `${(w.autoSellFloorBps / 100).toFixed(2)}%` : 'manual'}`
         : `  worker ${pad(w.worker, 14)} asked lock ${w.lockMonths}m: NOT applied (this pool's work is lock ${s.lmt.appliedLockByte ?? 0}; a lock needs your own go-quai node, config nodeLockByte)`);
     }
   }

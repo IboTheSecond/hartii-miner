@@ -11,18 +11,21 @@ export const BLOCK_SECONDS_EST = 5;
 export const LOCK_MONTHS = Object.freeze({ 0: 0, 1: 3, 2: 6, 3: 12 });
 
 /**
- * Lock bonus in bps for a reward minted at `mintHeight` with lock byte `lockByte`.
- * go-quai applies params.CalculateLockupByteRewardsMultiple at the REDEEM height (mint + LockupByteToBlockDepth),
- * not at the mint height: verified on mainnet 2026-12-14 (locks that matured that day paid the multiple of their
- * redeem height). The multiple decays every block, so the bonus of a lock started today is lower than the
- * "+20.06%" a 12-month lock maturing today receives. Example: minted at 11,621,711 -> +2.61% / +6.87% / +14.20%.
+ * Lock bonus in bps for a reward minted at `mintHeight` with lock byte `lockByte`. go-quai has two lock paths
+ * (core/state_processor.go, main, read 2026-12-15):
+ *  - contract layout (rewards locked under a lockup contract such as UnlockDesk, node flag
+ *    --node.lockup-contract-address): CalculateCoinbaseValueWithLockup(value, lockByte, block.Number) runs at the
+ *    MINT block before vm.AddNewLock, so the bonus is fixed when the reward is mined (+20.05% for a 12-month lock at
+ *    block 11.62M) and cannot decay afterwards. This is the default here, because LMT tranches live on a desk.
+ *  - plain lock (no contract): RedeemLockedQuai applies the multiple at the REDEEM height (mint + lock depth), so a
+ *    reward locked at 11.62M pays +2.60% / +6.86% / +14.20%. Pass { contractLayout: false } for that.
  */
-export function lockBonusBps(lockByte, mintHeight) {
+export function lockBonusBps(lockByte, mintHeight, { contractLayout = true } = {}) {
   if (!(lockByte >= 1 && lockByte <= 3)) return 0;
   const h = Number(mintHeight);
   if (!Number.isFinite(h) || h < 0) throw new Error('lockBonusBps needs the mint block height');
-  const redeem = h + LOCKUP_BLOCKS[lockByte];
-  return Math.max(0, Math.floor(lockupBonusPct(lockByte, redeem) * 100));
+  const at = contractLayout ? h : h + LOCKUP_BLOCKS[lockByte];
+  return Math.max(0, Math.floor(lockupBonusPct(lockByte, at) * 100));
 }
 
 /** Wall-clock days a lock lasts: LockupByteToBlockDepth assumes 5 s blocks; real blocks were ~6.2-6.4 s on 2026-12-14. */
@@ -58,8 +61,8 @@ export function parsePasswordOptions(pw) {
 }
 
 /** Max discount (bps) at which selling a locked tranche now breaks even against unlocked mining. */
-export function breakEvenDiscountBps(lockByte, mintHeight) {
-  const b = BigInt(lockBonusBps(lockByte, mintHeight));
+export function breakEvenDiscountBps(lockByte, mintHeight, opts) {
+  const b = BigInt(lockBonusBps(lockByte, mintHeight, opts));
   if (b <= 0n) return 0;
   return Number((b * BPS) / (BPS + b));
 }
@@ -73,16 +76,16 @@ export function discountPriceWei(faceWei, discountBps) {
 }
 
 /** Total locked face value (wei) = baseWei * (10000 + bonusBps) / 10000. */
-export function lockedFaceWei(baseWei, lockByte, mintHeight) {
+export function lockedFaceWei(baseWei, lockByte, mintHeight, opts) {
   const base = BigInt(baseWei);
-  const b = BigInt(lockBonusBps(lockByte, mintHeight));
+  const b = BigInt(lockBonusBps(lockByte, mintHeight, opts));
   if (base < 0n) throw new Error('baseWei must be non-negative');
   return (base * (BPS + b)) / BPS;
 }
 
 /** Instant cash value per 1,000 QUAI base reward under `lockByte` and market `discountBps`. */
-export function instantCashPer1000Quai(lockByte, discountBps, mintHeight) {
-  const b = BigInt(lockBonusBps(lockByte, mintHeight));
+export function instantCashPer1000Quai(lockByte, discountBps, mintHeight, opts) {
+  const b = BigInt(lockBonusBps(lockByte, mintHeight, opts));
   const d = BigInt(discountBps);
   if (d < 0n || d >= BPS) throw new Error('invalid discountBps');
   return (1000n * WEI * (BPS + b) * (BPS - d)) / (BPS * BPS);

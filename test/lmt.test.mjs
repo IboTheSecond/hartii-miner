@@ -46,18 +46,20 @@ test('LMT password parser extracts d=, lock=0..3 / 3m..12m, and clamps auto-sell
 });
 
 test('LMT BigInt wei pricing matches UnlockDesk.sol floor division and break-even bounds', () => {
-  // Bonus is taken at the REDEEM height (mint + lock depth), verified on mainnet 2026-12-14: a lock minted at
-  // 11,621,711 pays +2.60% / +6.86% / +14.20% (go-quai integer maths, floored to bps), not the +20.06% of locks maturing now.
+  // Desk (contract-layout) locks: bonus fixed at the MINT block (state_processor.go: CalculateCoinbaseValueWithLockup
+  // before AddNewLock). Plain locks: bonus at the REDEEM height (RedeemLockedQuai). Both at mint 11,621,711.
   const H = 11621711;
-  assert.deepEqual([1, 2, 3].map((b) => lockBonusBps(b, H)), [260, 686, 1420]);
+  assert.deepEqual([1, 2, 3].map((b) => lockBonusBps(b, H)), [280, 802, 2006]);
+  assert.deepEqual([1, 2, 3].map((b) => lockBonusBps(b, H, { contractLayout: false })), [260, 686, 1420]);
   assert.equal(lockBonusBps(0, H), 0);
   assert.ok(lockBonusBps(3, H + 1_000_000) < lockBonusBps(3, H), 'the bonus shrinks as the mint height grows');
   assert.throws(() => lockBonusBps(3, undefined), /mint block height/);
-  assert.deepEqual([1, 2, 3].map((b) => breakEvenDiscountBps(b, H)), [253, 641, 1243]);
+  assert.deepEqual([1, 2, 3].map((b) => breakEvenDiscountBps(b, H)), [272, 742, 1670]);
   assert.deepEqual([1, 2, 3].map((b) => lockDays(b)), [115.2, 230.4, 467.2], 'a "12-month" lock is ~467 days at 6.4 s blocks');
 
   const face = lockedFaceWei(1000n * WEI, 3, H);
-  assert.equal(face, 1142000000000000000000n); // 1,142.00 QUAI
+  assert.equal(face, 1200600000000000000000n); // 1,200.60 QUAI (desk tranche, bonus fixed at mint)
+  assert.equal(lockedFaceWei(1000n * WEI, 3, H, { contractLayout: false }), 1142000000000000000000n); // plain lock
   assert.equal(discountPriceWei(face, 1000), (face * 9000n) / 10000n);
   const cashAtBreakEven = instantCashPer1000Quai(3, breakEvenDiscountBps(3, H), H);
   assert.ok(cashAtBreakEven >= 1000n * WEI, 'selling at break-even discount never underperforms 1,000 QUAI');
@@ -133,13 +135,13 @@ test('LmtTrancheBook counts the bonus only when the work really carries the lock
   const own = new LmtTrancheBook({ appliedLockByte: 3, epochBlocks: 10 });
   const e = own.recordWork({ miner: '0x00aa', lockByte: 3, height: H, baseRewardWei: 1000n * WEI, quaiAccepted: true });
   assert.equal(e.bonusApplies, true);
-  assert.equal(e.bonusBps, 1420);
-  assert.equal(e.estimatedFaceWei, 1142n * WEI);
+  assert.equal(e.bonusBps, 2006);
+  assert.equal(e.estimatedFaceWei, 120060n * WEI / 100n);
   const pub = new LmtTrancheBook({ appliedLockByte: 0, epochBlocks: 10 });
   const p = pub.recordWork({ miner: '0x00aa', lockByte: 3, height: H, baseRewardWei: 1000n * WEI, quaiAccepted: true });
   assert.equal(p.bonusApplies, false);
   assert.equal(p.bonusBps, 0);
-  assert.equal(p.requestedBonusBps, 1420);
+  assert.equal(p.requestedBonusBps, 2006);
   assert.equal(p.estimatedFaceWei, 1000n * WEI);
   const sum = own.summary([{ authorized: true, lockByte: 2, worker: 'w', address: '0x00aa' }], H);
   assert.equal(sum.lockedWorkers[0].bonusApplies, false, 'a worker asking lock 2 on lock-3 work gets no lock-2 bonus');

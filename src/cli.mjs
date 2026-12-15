@@ -181,15 +181,16 @@ switch (cmd) {
       months: LOCK_MONTHS[b],
       days: lockDays(b),
       bonusBps: lockBonusBps(b, height),
+      plainBonusBps: lockBonusBps(b, height, { contractLayout: false }),
       breakEvenDiscountBps: breakEvenDiscountBps(b, height),
     }));
     if (args.json) {
       console.log(JSON.stringify({ height, tiers, live: s?.lmt ?? null }, null, 2));
       break;
     }
-    console.log(`Lock bonus for a reward mined now (block ${height}), paid at the redeem height (go-quai applies the multiple there):`);
+    console.log(`Lock bonus for a reward mined now (block ${height}). Desk (contract-layout) locks fix it at mint; plain locks get it at redeem:`);
     for (const t of tiers) {
-      console.log(`  lock=${t.lockByte} (${t.months} mo, ~${t.days} days at 6.4 s blocks)  bonus=+${(t.bonusBps / 100).toFixed(2)}%  break-even sell discount <= ${(t.breakEvenDiscountBps / 100).toFixed(2)}%`);
+      console.log(`  lock=${t.lockByte} (${t.months} mo, ~${t.days} days at 6.4 s blocks)  desk tranche +${(t.bonusBps / 100).toFixed(2)}% (fixed at mint)  plain lock +${(t.plainBonusBps / 100).toFixed(2)}% (at redeem)  break-even sell discount <= ${(t.breakEvenDiscountBps / 100).toFixed(2)}%`);
     }
     console.log('  The bonus shrinks every block. Through the public RPC the work is lock 0: a lock needs your own go-quai node (--node.coinbase-lockup N, config nodeLockByte).');
     if (s?.lmt) {
