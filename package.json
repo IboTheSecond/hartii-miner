@@ -1,6 +1,6 @@
 {
   "name": "hartii-miner",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "description": "Local SHA-256 / Scrypt / KawPoW stratum pool: solo mode for your own machines, pool mode for others (SHA-256 and Scrypt). Mines Quai (SOAP workshares) and merge-mines Hathor (HTR).",
   "type": "module",
   "license": "MIT",

@@ -1,20 +1,37 @@
-//! hartii-sha: pure-Rust hardware SHA-NI + runtime-specialized midstate SHA-256d engine.
+//! hartii-sha: pure-Rust hardware SHA-NI + 8-way AVX2 SIMD midstate SHA-256d engine.
 //!
 //! - Scalar SHA-256 reference (verified against Bitcoin block #119995 and NIST vectors)
-//! - Hardware SHA-NI path (Intel/AMD `sha` feature: SHA256RNDS2/SHA256MSG1/SHA256MSG2)
-//! - Midstate specialization: per-job first-64-byte state is precomputed once and reused
-//!   for every nonce, the classic mining fast path. Runtime dispatch = "self-specializing":
-//!   the engine picks the fastest path the CPU supports (SHA-NI -> scalar) with zero config.
+//! - Hardware SHA-NI path (Intel/AMD `sha` feature: SHA256RNDS2/SHA256MSG1/SHA256MSG2 +
+//!   register-resident Block-1 -> Block-2 midstate scanner)
+//! - 8-way AVX2 vertical SIMD `u32x8` midstate scanner for pre-SHA-NI x86-64 CPUs
+//! - Persistent JSON-lines `worker` mode for `hartii-miner` (`src/sha256d-worker.mjs`)
 
+pub mod avx2;
+pub mod midstate;
 pub mod sha256;
 pub mod shani;
-pub mod midstate;
 
 pub use midstate::{Job, Sha256dJob};
 
-/// True when the CPU has SHA-NI + SSE4.1 + SSSE3 (all required by the fast path).
+/// True when the CPU has SHA-NI + SSE4.1 + SSSE3 (all required by the hardware SHA path).
 pub fn has_shani() -> bool {
     shani::supported()
+}
+
+/// True when the CPU supports 256-bit AVX2 integer SIMD (8-way vertical midstate path).
+pub fn has_avx2() -> bool {
+    avx2::supported()
+}
+
+/// Human-readable active engine tier selected at runtime.
+pub fn active_tier() -> &'static str {
+    if has_shani() {
+        "sha-ni"
+    } else if has_avx2() {
+        "avx2-8way"
+    } else {
+        "scalar"
+    }
 }
 
 /// SHA-256 of `data` using the fastest available path.
@@ -30,6 +47,61 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 pub fn sha256d(data: &[u8]) -> [u8; 32] {
     let h1 = sha256(data);
     sha256(&h1)
+}
+
+/// Compare two big-endian 32-byte unsigned integers (`a <= b`).
+#[inline]
+pub fn be256_le(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    for i in 0..32 {
+        if a[i] < b[i] {
+            return true;
+        }
+        if a[i] > b[i] {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parse a `0x`-prefixed (or bare) hex target string into a big-endian 32-byte threshold.
+pub fn parse_target_be32(s: &str) -> Option<[u8; 32]> {
+    let clean = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X")).unwrap_or(s.trim());
+    if clean.is_empty() || clean.len() > 64 || !clean.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let padded = format!("{:0>64}", clean);
+    let bytes = try_unhex(&padded)?;
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    Some(out)
+}
+
+pub fn hex(b: &[u8]) -> String {
+    const LUT: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(b.len() * 2);
+    for &x in b {
+        out.push(LUT[(x >> 4) as usize]);
+        out.push(LUT[(x & 0x0f) as usize]);
+    }
+    unsafe { String::from_utf8_unchecked(out) }
+}
+
+pub fn try_unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let bytes = s.as_bytes();
+    for i in (0..bytes.len()).step_by(2) {
+        let hi = (bytes[i] as char).to_digit(16)? as u8;
+        let lo = (bytes[i + 1] as char).to_digit(16)? as u8;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+pub fn unhex(s: &str) -> Vec<u8> {
+    try_unhex(s).expect("valid even-length hex string")
 }
 
 #[cfg(test)]
@@ -70,10 +142,9 @@ mod tests {
 
     #[test]
     fn real_bitcoin_block_119995_header() {
-        let header = crate::unhex("0100000065f6824da5fea0126185fa7e21ee3844f6aeb337c2844bfea00c00000000000015c07558b59f34d5d20728b7913378ba2eb2402d0c99b5c7c95fcc8018e6e0726ea6b44dacb5001b11a5f248");
+        let header = unhex("0100000065f6824da5fea0126185fa7e21ee3844f6aeb337c2844bfea00c00000000000015c07558b59f34d5d20728b7913378ba2eb2402d0c99b5c7c95fcc8018e6e0726ea6b44dacb5001b11a5f248");
         assert_eq!(header.len(), 80);
         let h = sha256d(&header);
-        // Display order = byte-reversed digest.
         let mut disp = h;
         disp.reverse();
         assert_eq!(
@@ -83,48 +154,52 @@ mod tests {
     }
 
     #[test]
-    fn midstate_job_matches_direct_hashing() {
-        let header = crate::unhex("0100000065f6824da5fea0126185fa7e21ee3844f6aeb337c2844bfea00c00000000000015c07558b59f34d5d20728b7913378ba2eb2402d0c99b5c7c95fcc8018e6e0726ea6b44dacb5001b11a5f248");
-        let job = Sha256dJob::new(&header[..64], &header[64..]);
-        // nonce is the last 4 bytes of the real header: re-derive the real block hash through the job path.
-        let h = job.hash_with_tail(&header[64..]);
-        let mut disp = h;
+    fn all_three_midstate_scanners_match_bit_for_bit() {
+        let header = unhex("0100000065f6824da5fea0126185fa7e21ee3844f6aeb337c2844bfea00c00000000000015c07558b59f34d5d20728b7913378ba2eb2402d0c99b5c7c95fcc8018e6e0726ea6b44dacb5001b11a5f248");
+        let job = Sha256dJob::from_header80(&header);
+        let mut tail12 = [0u8; 12];
+        tail12.copy_from_slice(&header[64..76]);
+
+        // Bitcoin block #119995 winning nonce: bytes 76..80 = 11a5f248 LE -> 0x48f2a511
+        let real_nonce = u32::from_le_bytes([header[76], header[77], header[78], header[79]]);
+        assert_eq!(real_nonce, 0x48f2a511);
+
+        let start = real_nonce - 19;
+        let count = 67; // intentionally non-multiple of 8 to test AVX2 tail remainder too
+
+        // 1. All nonces (top32_max = u32::MAX) must match across scalar, AVX2 8-way, and SHA-NI
+        let scalar_all = midstate::scan_midstate_scalar(&job.midstate, &tail12, start, count, u32::MAX);
+        assert_eq!(scalar_all.len(), count as usize);
+
+        if avx2::supported() {
+            let avx2_all = unsafe { avx2::scan_midstate_avx2(&job.midstate, &tail12, start, count, u32::MAX) };
+            assert_eq!(avx2_all, scalar_all, "AVX2 8-way scanner diverged from scalar");
+        }
+        if shani::supported() {
+            let shani_all = unsafe { shani::scan_midstate_shani(&job.midstate, &tail12, start, count, u32::MAX) };
+            assert_eq!(shani_all, scalar_all, "SHA-NI register scanner diverged from scalar");
+        }
+
+        // 2. Tight difficulty filter (top32_max = 0) must isolate the real Bitcoin block #119995 nonce
+        let hits = job.scan_range(start, count, 0);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, real_nonce);
+        let mut disp = hits[0].1;
         disp.reverse();
         assert_eq!(
             hex(&disp),
             "0000000000004e0ffc9f70faefd335c610b51518e72379a57fe08873ee653d87"
         );
-        // And it must equal the direct double-hash for arbitrary nonces.
-        let direct = sha256d(&header);
-        assert_eq!(h, direct);
-        for nonce in [0u32, 1, 0xdeadbeef, 0xfffff248] {
-            let mut hdr = header.clone();
-            hdr[76..80].copy_from_slice(&nonce.to_le_bytes());
-            let mut tail = hdr[64..].to_vec();
-            let j = Sha256dJob::new(&hdr[..64], &tail);
-            assert_eq!(j.hash_with_tail(&tail), sha256d(&hdr), "nonce {}", nonce);
-            tail.clear();
-        }
     }
-}
 
-pub fn hex(b: &[u8]) -> String {
-    let mut s = String::with_capacity(b.len() * 2);
-    for x in b {
-        s.push_str(&format!("{:02x}", x));
+    #[test]
+    fn target_parsing_and_256bit_comparison() {
+        let tgt = parse_target_be32("0x00000000ffff0000000000000000000000000000000000000000000000000000").unwrap();
+        let hit = unhex("0000000000004e0ffc9f70faefd335c610b51518e72379a57fe08873ee653d87");
+        let mut hit32 = [0u8; 32];
+        hit32.copy_from_slice(&hit);
+        assert!(be256_le(&hit32, &tgt));
+        let miss = [0xffu8; 32];
+        assert!(!be256_le(&miss, &tgt));
     }
-    s
-}
-
-pub fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect()
-}
-
-mod job_marker {
-    // re-export guard so lib.rs `pub use midstate::{Job, Sha256dJob}` stays valid
-    #[allow(dead_code)]
-    pub type _Alias = crate::midstate::Sha256dJob;
 }

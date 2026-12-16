@@ -67,7 +67,7 @@ Be straight about what this is: **there is no merge coin for KawPoW**, a GPU ear
 
 ## CPU lane (off by default)
 
-`--cpu-threads 4` or `--cpu-threads auto` (every core) starts the bundled miner against your own pool. It uses a JS midstate double-SHA-256 that measured about 4-5x faster than node:crypto on this code base (the first 64 bytes of the header never change; node:crypto's per-call cost dominates for such small inputs). WebAssembly was not built: no toolchain is allowed in this repo and the JS version already beats node:crypto. Honest expectation: a CPU is a few MH/s, a real target needs tens of TH; the CPU lane will not earn anything.
+`--cpu-threads 4` or `--cpu-threads auto` (every core) starts the bundled miner against your own pool. When `native-sha` is compiled (`cargo build --manifest-path native-sha/Cargo.toml --release`, zero crates, or downloaded from Releases), `src/sha256d-worker.mjs` automatically spawns the persistent `hartii-sha worker` engine (register-resident hardware Intel/AMD `SHA-NI` `SHA256RNDS2/MSG1/MSG2`, falling back to 8-way `AVX2` vertical SIMD, then scalar) — roughly 35x faster than pure JS; if unbuilt, it falls back seamlessly to the pure-JS midstate scanner (`src/lib/sha256d-fast.mjs`, ~4-5x faster than `node:crypto`). Honest expectation: even with hardware SHA-NI (~12+ MH/s per efficiency core, ~100-300 MH/s across a desktop CPU), a real Quai SHA-256 workshare target needs tens of TH, so the CPU lane is for verifying your pool and Stratum pipeline locally — use `hartii-randomx` (`hartii-hub`) to earn real revenue on a CPU.
 
 ## What the 10% Hathor share means
 

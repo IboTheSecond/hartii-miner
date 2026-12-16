@@ -1,29 +1,50 @@
 // `hartii-miner doctor`: one command that says what is wrong before a miner is pointed at the pool.
 import net from 'node:net';
 import { existsSync, mkdirSync, accessSync, constants as fsc } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { cpus } from 'node:os';
 import { checkQuaiAddress, isTestPayee } from './address.mjs';
 import { quaiTag } from './hathor/client.mjs';
 import { QuaiClient } from './quai/client.mjs';
 import { HathorClient } from './hathor/client.mjs';
+import { verifyUnlockDeskCode } from './quai/ledger-advisor.mjs';
+import { discoverNativeShaBin } from './sha256d-worker.mjs';
 import { targetToHashes } from './earnings.mjs';
 import { isLoopback, unsafeEndpoint } from './security.mjs';
 
 const portFree = (host, port) => new Promise((res) => { const s = net.createServer(); s.once('error', (e) => res(e.code || 'error')); s.listen(port, host, () => s.close(() => res(null))); });
 const ms = async (fn) => { const t = Date.now(); const v = await fn(); return [v, Date.now() - t]; };
 
+function probeNativeSha() {
+  const bin = discoverNativeShaBin();
+  if (!bin) return { active: false, detail: 'JS midstate fallback (build native-sha with cargo build --release for ~35x faster SHA-NI/AVX2)' };
+  try {
+    const raw = execFileSync(bin, ['info', '--json'], { encoding: 'utf8', timeout: 2000 });
+    const info = JSON.parse(raw.trim());
+    return { active: true, detail: `hartii-sha v${info.version} active (${info.tier} hardware SIMD)` };
+  } catch {
+    return { active: true, detail: `${bin} detected` };
+  }
+}
+
 /** @returns {Promise<{checks:{name:string,status:'ok'|'warn'|'fail',detail:string}[], ok:boolean}>} */
 export async function runDoctor(cfg, { quai = new QuaiClient({ rpc: cfg.quaiRpc }), hathor = new HathorClient({ node: cfg.hathorNode }), now = () => Date.now(), nodeVersion = process.versions.node, homeDir = null, portProbe = portFree } = {}) {
   const checks = []; const add = (name, status, detail) => checks.push({ name, status, detail });
   const major = Number(nodeVersion.split('.')[0]);
   add('Node.js', major >= 20 ? 'ok' : 'fail', major >= 20 ? `v${nodeVersion}` : `v${nodeVersion} is too old, Hartii Miner needs Node 20 or newer`);
-  add('CPU', 'ok', `${cpus().length} logical cores (only used if you start with --cpu-threads)`);
+  const nativeSha = probeNativeSha();
+  add('CPU & SHA engine', 'ok', `${cpus().length} logical cores; ${nativeSha.detail}`);
 
   const a = checkQuaiAddress(cfg.quaiAddress);
   add('Quai address', a.ok ? 'ok' : 'fail', a.ok ? a.address : `${a.reason}${a.suggestion ? `. Use ${a.suggestion}` : ''}`);
   if (a.ok && isTestPayee(cfg.quaiAddress) && !cfg.allowTestAddress) add('Payout is not yours', 'fail', "this is Hartii's public test address: every Quai reward would go to Hartii. Set your own address");
   for (const [what, list, ws] of [['quaiRpc', cfg.quaiRpc], ['hathorNode', cfg.hathorNode], ['quaiWs', cfg.quaiWs, true]]) for (const u of [].concat(list ?? [])) { const why = unsafeEndpoint(u, { ws }); if (why) add(`Endpoint ${what}`, 'fail', why); }
   if (a.ok) { try { quaiTag(cfg.quaiAddress); add('Hathor tag', 'ok', 'your address is embedded in every Hathor block you find (the 10% share is paid to it)'); } catch (e) { add('Hathor tag', 'fail', e.message); } }
+
+  if (cfg.unlockDesk) {
+    const desk = await verifyUnlockDeskCode(quai, cfg.unlockDesk);
+    add('UnlockDesk contract', desk.ok ? 'ok' : 'fail', desk.ok ? `${desk.address} verified on-chain (${desk.codeBytes} bytes deployed bytecode)` : desk.reason);
+  }
 
   if (homeDir) { try { mkdirSync(homeDir, { recursive: true }); accessSync(homeDir, fsc.W_OK); add('Home folder', 'ok', `${homeDir} is writable (proofs.jsonl, guard.json, status.json)`); } catch (e) { add('Home folder', 'fail', `${homeDir}: ${e.message}`); } }
 

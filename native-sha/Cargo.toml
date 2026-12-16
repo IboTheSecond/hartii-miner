@@ -1,8 +1,8 @@
 [package]
 name = "hartii-sha"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
-description = "Pure-Rust hardware SHA-NI + self-patching W^X x86-64 midstate JIT SHA-256d engine for hartii-miner (Quai Network). Zero crates."
+description = "Pure-Rust hardware SHA-NI + 8-way AVX2 SIMD midstate SHA-256d engine & worker for hartii-miner (Quai Network). Zero crates."
 license = "MIT"
 publish = false
 

@@ -17,6 +17,7 @@ import { checkHathorAddress } from './hathor/address.mjs';
 import { HathorGuard } from './guard.mjs';
 import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
 import { LOCK_MONTHS, lockBonusBps, lockDays, breakEvenDiscountBps } from './pool/lmt.mjs';
+import { evaluateLedgerChoice, evaluateTrancheGasEfficiency, MIN_GAS_EFFICIENT_FACE_QUAI } from './quai/ledger-advisor.mjs';
 
 const USAGE = `hartii-miner <command> [options]
   init [--pool]            write ~/.hartii-miner/config.json (edit quaiAddress, or poolAddress with --pool)
@@ -184,14 +185,19 @@ switch (cmd) {
       plainBonusBps: lockBonusBps(b, height, { contractLayout: false }),
       breakEvenDiscountBps: breakEvenDiscountBps(b, height),
     }));
+    const discountBps = Number(args.discount ?? 700);
+    const batchBaseQuai = Number(args.face ?? 5000);
+    const gasModel = evaluateTrancheGasEfficiency({ baseQuai: batchBaseQuai, lockByte: 3, mintHeight: height, discountBps });
+    const ledger = evaluateLedgerChoice({ mintHeight: height, deskDiscountBps: discountBps, batchBaseQuai });
     if (args.json) {
-      console.log(JSON.stringify({ height, tiers, live: s?.lmt ?? null }, null, 2));
+      console.log(JSON.stringify({ height, tiers, gasEfficiency: gasModel, ledgerAdvisor: ledger, live: s?.lmt ?? null }, null, 2));
       break;
     }
     console.log(`Lock bonus for a reward mined now (block ${height}). Desk (contract-layout) locks fix it at mint; plain locks get it at redeem:`);
     for (const t of tiers) {
       console.log(`  lock=${t.lockByte} (${t.months} mo, ~${t.days} days at 6.4 s blocks)  desk tranche +${(t.bonusBps / 100).toFixed(2)}% (fixed at mint)  plain lock +${(t.plainBonusBps / 100).toFixed(2)}% (at redeem)  break-even sell discount <= ${(t.breakEvenDiscountBps / 100).toFixed(2)}%`);
     }
+    console.log(`  Cyprus-1 tranche gas floor: >= ${MIN_GAS_EFFICIENT_FACE_QUAI} QUAI face (~${gasModel.lifecycleGasQuai} QUAI lifecycle gas at ~40.5k gwei). At ${batchBaseQuai} QUAI base & ${(discountBps / 100).toFixed(2)}% desk discount: net ${gasModel.netCashQuai} QUAI (${gasModel.netGainVsUnlockedBps >= 0 ? '+' : ''}${(gasModel.netGainVsUnlockedBps / 100).toFixed(2)}% instant vs unlocked; recommended ledger: ${ledger.recommended}).`);
     console.log('  The bonus shrinks every block. Through the public RPC the work is lock 0: a lock needs your own go-quai node (--node.coinbase-lockup N, config nodeLockByte).');
     if (s?.lmt) {
       console.log(`\nLive pool LMTs: ${s.lmt.activeLockedWorkers} locked worker(s), ${s.lmt.trancheCount} tranche(s), applied lock ${s.lmt.appliedLockByte ?? 0}`);
@@ -212,16 +218,18 @@ switch (cmd) {
     console.log(args.json ? JSON.stringify(p, null, 1) : renderProfitTable(p)); break;
   }
   case 'doctor': {
-    const cfg = { ...DEFAULTS, ...loadConfig(args.config || configPath()), hathorAddress: HARTII_HATHOR_ADDRESS };
+    const file = args.config || configPath();
+    const cfg = { ...DEFAULTS, ...loadConfig(file), hathorAddress: HARTII_HATHOR_ADDRESS };
     if (args.quai) cfg.quaiAddress = args.quai;
     if (args.host) cfg.host = args.host;
-  if (args.mode) cfg.mode = args.mode;
-  if (args['pool-address']) cfg.poolAddress = args['pool-address'];
-  if (args['data-dir']) cfg.dataDir = args['data-dir'];
-  if (args['status-port']) cfg.statusPort = Number(args['status-port']);
-  if (cfg.mode && cfg.mode !== 'solo' && cfg.mode !== 'pool') { console.error('mode must be "solo" or "pool"'); process.exit(2); }
-  const pool = cfg.mode === 'pool';
-  if (pool) { if (!cfg.poolAddress) { console.error(`Pool mode needs poolAddress (the wallet every reward lands in). Run "hartii-miner init --pool" and edit ${file}, or pass --pool-address 0x...`); process.exit(2); } cfg.quaiAddress = cfg.poolAddress; if (cfg.hathor !== true) cfg.hathor = false; cfg.kawpow = false; }
+    if (args['unlock-desk']) cfg.unlockDesk = args['unlock-desk'];
+    if (args.mode) cfg.mode = args.mode;
+    if (args['pool-address']) cfg.poolAddress = args['pool-address'];
+    if (args['data-dir']) cfg.dataDir = args['data-dir'];
+    if (args['status-port']) cfg.statusPort = Number(args['status-port']);
+    if (cfg.mode && cfg.mode !== 'solo' && cfg.mode !== 'pool') { console.error('mode must be "solo" or "pool"'); process.exit(2); }
+    const pool = cfg.mode === 'pool';
+    if (pool) { if (!cfg.poolAddress) { console.error(`Pool mode needs poolAddress (the wallet every reward lands in). Run "hartii-miner init --pool" and edit ${file}, or pass --pool-address 0x...`); process.exit(2); } cfg.quaiAddress = cfg.poolAddress; if (cfg.hathor !== true) cfg.hathor = false; cfg.kawpow = false; }
     if (!cfg.quaiAddress) { console.error('No Quai address: run init and edit the config, or pass --quai 0x...'); process.exit(2); }
     const r = await runDoctor(cfg, { homeDir: homeDir() });
     console.log(args.json ? JSON.stringify(r, null, 1) : renderDoctor(r)); process.exitCode = r.ok ? 0 : 1; break;

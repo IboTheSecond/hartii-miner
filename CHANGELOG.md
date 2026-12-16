@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0 (2026-12-16)
+
+- Upgrade (`native-sha`): rewrote `shani.rs` to use full hardware `SHA256MSG1` / `SHA256MSG2` / `SHA256RNDS2` XMM message-schedule registers and a register-resident `scan_midstate_shani` hot loop (`Block 1 -> Block 2` kept in XMM with 1-cycle `movd` + `bswap` top-32-bit filter, ~3.6x faster than 0.6.0 and ~35x faster than JS).
+- New (`native-sha`): added 8-way vertical SIMD AVX2 (`__m256i` `u32x8`) midstate SHA-256d scanner (`avx2.rs`) for pre-SHA-NI x86-64 CPUs, bit-exact cross-engine unit tests (`sha-ni == avx2-8way == scalar`), and a persistent preemptible JSON-lines `hartii-sha worker` mode.
+- Wire: `src/sha256d-worker.mjs` and `hartii-miner doctor` auto-discover and run compiled `hartii-sha` workers with defense-in-depth 256-bit target verification and seamless pure-JS fallback when unbuilt.
+- Safety & economics (`src/quai/ledger-advisor.mjs`): added `verifyUnlockDeskCode` (`quai_getCode` on-chain bytecode verification in `doctor` to prevent `go-quai --node.lockup-contract-address` empty-address coinbase burns), Cyprus-1 tranche gas-efficiency floor (`>= 1,000 QUAI` face), and `evaluateLedgerChoice` (unlocked QUAI vs whole-`qit`-floored Qi cubic-slip conversion vs Lock-3 LMT instant-sell), surfaced in `hartii-miner lmt`.
+- Fix: `hartii-miner doctor --mode pool` missing `poolAddress` error path (`ReferenceError: file is not defined`), synced `package.json` version (`0.7.0`), ignored `native-sha/target/`, and upgraded CI + Release workflows to build & test `native-sha` on Linux and Windows and publish prebuilt `hartii-sha` binaries.
+
+## 0.6.0 (2026-12-15)
+
+- New (`native-sha`): initial standalone pure-Rust `hartii-sha` midstate SHA-256d crate (`info`, `test`, `bench`).
+
+## 0.5.0 (2026-12-15)
+
+- New: `/health` and Prometheus `/metrics` endpoints on `StatusServer`, plus `KawServer` case-insensitive duplicate-nonce rejection, bounded `job.seen` memory cap, and `eth_submitHashrate` tracking.
+
 ## 0.4.2 (2026-12-15)
 
 - Fix: LMT tranches on a desk use go-quai's contract-layout lock, where the bonus is applied at the MINT block (state_processor.go: CalculateCoinbaseValueWithLockup before vm.AddNewLock) and fixed: +20.06% for a 12-month lock at 11.62M. 0.4.1 applied the plain-lock redeem-height rule (+14.20%) to every tranche. `lockBonusBps(lockByte, mintHeight, { contractLayout })` now covers both (default: contract layout); `lmt` shows both.

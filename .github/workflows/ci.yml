@@ -15,14 +15,23 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - run: npm install --no-audit --no-fund
-      - run: npm test
+      - name: Test & build native-sha (Rust SHA-NI + 8-way AVX2 SIMD)
+        run: |
+          cargo test --manifest-path native-sha/Cargo.toml --release --locked
+          cargo build --manifest-path native-sha/Cargo.toml --release --locked
+      - name: Run Node.js test suite (with compiled native-sha worker active)
+        run: npm test
