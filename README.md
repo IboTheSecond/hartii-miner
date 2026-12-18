@@ -4,37 +4,32 @@ Open source (MIT), zero dependencies, Node 20+. Since 0.4.0 it can also run as a
 
 | Your hardware | Port | What the hash earns |
 |---|---|---|
-| SHA-256 ASIC (Antminer, Bitaxe, ...) | 3333 | Quai workshares and blocks, plus a free Hathor (HTR) lottery ticket on the same hash |
+| SHA-256 ASIC (Bitaxe, Antminer, ...) | 3333 | Quai workshares and blocks (100% yours in solo mode; optional `--hathor` opt-in lane is OFF by default) |
 | Scrypt ASIC | 3334 | Quai workshares and blocks. No merge coin |
 | GPU (KawPoW) | 3335 | Quai workshares and blocks. No merge coin exists for KawPoW |
 | CPU (`--cpu-threads`) | local | Only proves the pool works. A CPU will not meet a real target |
 
-> **Hathor merge-mined to Hartii; you earn 10% of the Hathor your machines find, paid in QUAI.** (Or mine Hathor to your own address, see `hathorPayout` below.)
->
-> In plain numbers: **Quai: 100% of what your hash earns goes to your own Quai address, Hartii takes nothing from it.** Hathor (SHA-256 only, `hathorPayout: "hartii"`): Hartii keeps 90% of the Hathor your hash finds and pays you 10% in QUAI. If you do not want that trade, use `"own"` or `--no-hathor`; your Quai income is the same either way.
+> **Safe defaults (v0.8.0):** Fresh configs start in **`dryRun: true`** and **`hathor: false`** (Quai-only) with **0% operator fee** in solo mode (100% of your Quai goes to your own Cyprus-1 address). Optional pool mode defaults to a **1% operator fee** (`--pool-fee 0..5`). Experimental Hathor merged mining stays OFF until you opt in with `--hathor` (because no Quai mainnet block carrying the Hathor commitment has been proven on-chain yet).
 
-## Quick start
+## Quick start (see also [QUICKSTART.md](QUICKSTART.md))
 
-You need [Node.js 20 or newer](https://nodejs.org) and your Quai Cyprus-1 address (starts `0x00`, mixed upper/lower case exactly as your wallet shows it: the Quai RPC rejects an all-lowercase address, and the miner tells you the right spelling).
+You need [Node.js 20 or newer](https://nodejs.org) and your Quai Cyprus-1 address (starts `0x00`, mixed upper/lower case exactly as your wallet shows it: the Quai RPC rejects an all-lowercase address, and `init` normalizes/checks the spelling for you).
 
-**Windows (PowerShell)**
-```
-node --version
-git clone <this repo>; cd hartii-miner
-node src/cli.mjs init
-notepad $HOME\.hartii-miner\config.json     # set quaiAddress (init leaves it empty; the miner will not start without it)
-node src/cli.mjs doctor
-node src/cli.mjs start --allow 192.168.1.0/24
+**Windows (PowerShell or double-click `start-hartii-miner.bat`)**
+```powershell
+git clone https://github.com/hartiilabs/hartii-miner.git; cd hartii-miner
+.\scripts\install-windows.ps1
+# Dry-run verify first, then go live once your ASIC shows accepted shares:
+node src/cli.mjs start --live --allow 192.168.1.0/24
 ```
 
 **Linux and macOS**
-```
-node --version
-git clone <this repo> && cd hartii-miner
+```bash
+git clone https://github.com/hartiilabs/hartii-miner.git && cd hartii-miner
 node src/cli.mjs init
-${EDITOR:-nano} ~/.hartii-miner/config.json   # set quaiAddress
 node src/cli.mjs doctor
-node src/cli.mjs start --allow 192.168.1.0/24
+node src/cli.mjs start                       # dry-run verify
+node src/cli.mjs start --live --allow 192.168.1.0/24
 ```
 
 `init` writes an empty `quaiAddress` on purpose, and the miner refuses Hartii's public test address (`0x00606E...1237`) for a real run, so a forgotten edit can never send your Quai rewards to someone else. Replace `192.168.1.0/24` with your own LAN range. `doctor` checks Node, your address spelling, free ports, that the Quai and Hathor nodes answer, and how fresh the template is. `node src/cli.mjs test` runs an offline self-test with the bundled CPU miner (nothing is sent anywhere). `npm i -g .` gives the `hartii-miner` command.
@@ -165,8 +160,8 @@ Nothing about your workers, hashrate or config is sent anywhere. There is no tel
   "quaiRpc": ["https://rpc.quai.network/cyprus1"],
   "hathorNode": ["https://node1.mainnet.hathor.network/v1a", "https://node2.mainnet.hathor.network/v1a"],
   "port": 3333, "scryptPort": 3334, "kawpowPort": 3335,
-  "mode": "solo", "hathor": true, "scrypt": true, "kawpow": true,
-  "hathorPayout": "hartii",
+  "mode": "solo", "dryRun": true, "hathor": false, "scrypt": true, "kawpow": true,
+  "hathorPayout": "own", "poolFeePercent": 0,
   "hathorGuard": "ab",
   "allow": ["192.168.1.0/24"],
   "cpuThreads": null,

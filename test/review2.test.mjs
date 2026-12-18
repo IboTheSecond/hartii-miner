@@ -14,7 +14,7 @@ import { DEFAULT_TEST_QUAI_ADDRESS as ADDR } from '../src/constants.mjs';
 
 const fx = (f) => JSON.parse(readFileSync(new URL(`../src/fixtures/${f}`, import.meta.url), 'utf8'));
 const tick = (ms) => new Promise((r) => setTimeout(r, ms));
-const base = { quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scryptPort: 0, kawpow: false };
+const base = { quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scryptPort: 0, hathor: true, kawpow: false };
 
 test('guard A/B: with a Scrypt lane running, SHA jobs still alternate commitment / control (job ids are shared between lanes)', async () => {
   let n = 0;

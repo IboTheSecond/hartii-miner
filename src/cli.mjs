@@ -2,6 +2,7 @@
 // hartii-miner start | status | test | init
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
 import { cpus } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
@@ -18,33 +19,40 @@ import { HathorGuard } from './guard.mjs';
 import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
 import { LOCK_MONTHS, lockBonusBps, lockDays, breakEvenDiscountBps } from './pool/lmt.mjs';
 import { evaluateLedgerChoice, evaluateTrancheGasEfficiency, MIN_GAS_EFFICIENT_FACE_QUAI } from './quai/ledger-advisor.mjs';
+import { isLoopback } from './security.mjs';
+import { formatProofLine, readProofEntries } from './proofs.mjs';
 
 const USAGE = `hartii-miner <command> [options]
-  init [--pool]            write ~/.hartii-miner/config.json (edit quaiAddress, or poolAddress with --pool)
+  init [--pool]            interactive setup wizard (or --non-interactive) writing ~/.hartii-miner/config.json
   start [options]          run the local pool (SHA-256 :3333, Scrypt :3334, KawPoW GPU :3335)
-  status                   show the last status of a running miner + Hartii Hathor address balance
+  status                   show the last status of a running miner + latest proof summary
   pool-status              pool mode: workers, PPLNS window, rounds, last submissions (reads the local read-only status page)
   guard [reset]            show the no-leak guard state of the Hathor lane (reset re-enables a tripped lane)
-  proofs                   print the last real network finds from proofs.jsonl
+  proofs                   print copy-paste proof lines from proofs.jsonl (lane | hash | status | quaiscan URL)
   lmt                      show LMT (UnlockDesk) lock tiers, break-even discounts & active locked tranches
   profit [--sha 100 ...]   live profitability & stale-loss breakdown (SHA, Scrypt, KawPoW, Hathor, RSK, Lockup)
-  doctor                   check Node, your address, ports, Quai/Hathor nodes and template freshness
+  doctor                   check Node, your address, ports, Quai node and template freshness
   test                     offline self-test with the bundled CPU miner
 options for start:
   --config <file>          config path (default ~/.hartii-miner/config.json)
-  --quai <0x address>      your Quai payout address
+  --quai <0x address>      your Quai Cyprus-1 payout address
   --unlock-desk <0x...>    optional UnlockDesk contract address for LMT tranche tracking
   --epoch-blocks <n>       blocks per UnlockDesk epoch (default 50000 mainnet, 10 Orchard)
   --ws <wss://...>         optional Quai WebSocket URL for instant newHeads template refresh
   --port <n> --scrypt-port <n> --kawpow-port <n> --host <ip>
-  --mode <solo|pool>       solo (default): coinbase = your address. pool: coinbase = --pool-address, PPLNS rounds are recorded (KawPoW and Hathor lanes off)
-  --pool-address <0x...>   the pool wallet (pool mode)   --data-dir <dir>  ledgers (default ~/.hartii-miner)   --status-port <n>  read-only status page (pool default 3380)
-  --hathor-payout <hartii|own> --hathor-address <H...>   hartii (default): pooled, you earn 10% in QUAI. own: Hathor blocks pay your own address, no 10%
-  --cpu-threads <n|auto>   also mine with this computer's CPU (default off; auto = every core; a CPU will not meet a real target, it only proves the pool works)
-  --allow <cidr,cidr>      only these miners may connect, e.g. 192.168.1.0/24 (strongly recommended with --host 0.0.0.0)
+  --mode <solo|pool>       solo (default, 0% fee): coinbase = your address. pool: coinbase = --pool-address, PPLNS rounds recorded
+  --pool-address <0x...>   the pool wallet (pool mode)   --pool-fee <0..5>  operator fee % in pool mode (default 1)
+  --data-dir <dir>         ledgers (default ~/.hartii-miner)   --status-port <n>  read-only status page (pool default 3380)
+  --hathor                 opt in to experimental Hathor merged mining (OFF by default until an on-chain block proves zero leak)
+  --hathor-payout <own|hartii> --hathor-address <H...>   own: pay your Hathor address. hartii: pooled, you earn 10% in QUAI
+  --cpu-threads <n|auto>   also mine with this computer's CPU (default off; proves the pool works, will not meet a real target)
+  --allow <cidr,cidr>      only these miners may connect, e.g. 192.168.1.0/24 (required for live 0.0.0.0 unless --allow-any)
+  --allow-any              explicitly accept any IP when listening on 0.0.0.0 (not recommended on public networks)
   --max-conns <n>          total connection cap (default 2000, 64 per address)
   --goal <n|forever>       stop after n network submissions accepted by Quai/Hathor nodes (default forever)
-  --no-hathor  --no-scrypt  --no-kawpow  --dry-run (never submit)  --plain (no screen redraw)`;
+  --live                   submit target-meeting shares to mainnet (overrides dryRun: true in config.json)
+  --dry-run                never submit to network (default in fresh init config.json)
+  --no-hathor  --no-scrypt  --no-kawpow  --plain (no screen redraw)  --non-interactive (for init)`;
 
 function parseArgs(argv) {
   const a = { _: [] };
@@ -52,7 +60,7 @@ function parseArgs(argv) {
     const t = argv[i];
     if (!t.startsWith('--')) { a._.push(t); continue; }
     const k = t.slice(2);
-    if (['no-hathor', 'no-scrypt', 'no-kawpow', 'dry-run', 'plain', 'json', 'pool'].includes(k)) a[k] = true; else a[k] = argv[++i];
+    if (['no-hathor', 'hathor', 'no-scrypt', 'no-kawpow', 'dry-run', 'live', 'allow-any', 'non-interactive', 'plain', 'json', 'pool'].includes(k)) a[k] = true; else a[k] = argv[++i];
   }
   return a;
 }
@@ -72,6 +80,11 @@ async function start() {
   if (args.host) cfg.host = args.host;
   if (args.mode) cfg.mode = args.mode;
   if (args['pool-address']) cfg.poolAddress = args['pool-address'];
+  if (args['pool-fee'] !== undefined) {
+    const fee = Number(args['pool-fee']);
+    if (!Number.isFinite(fee) || fee < 0 || fee > 5) { console.error('--pool-fee must be a number between 0 and 5 (percent)'); process.exit(2); }
+    cfg.poolFeePercent = fee;
+  }
   if (args['data-dir']) cfg.dataDir = args['data-dir'];
   if (args['status-port']) cfg.statusPort = Number(args['status-port']);
   if (cfg.mode && cfg.mode !== 'solo' && cfg.mode !== 'pool') { console.error('mode must be "solo" or "pool"'); process.exit(2); }
@@ -80,28 +93,37 @@ async function start() {
   if (args['hathor-payout']) cfg.hathorPayout = args['hathor-payout'];
   if (args['hathor-address']) cfg.hathorAddress = args['hathor-address'];
   if (cfg.hathorPayout && !['hartii', 'own'].includes(cfg.hathorPayout)) { console.error('hathorPayout must be "hartii" or "own"'); process.exit(2); }
-  if (cfg.hathorPayout === 'own') { const h = checkHathorAddress(cfg.hathorAddress); if (!h.ok) { console.error(`hathorPayout "own" needs a valid hathorAddress: ${h.reason}`); process.exit(2); } }
   if (args.allow) cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
   if (args['max-conns']) cfg.limits = { ...(cfg.limits || {}), maxConnections: Number(args['max-conns']) };
   if (args.ws) cfg.quaiWs = args.ws;
   if (args['unlock-desk']) cfg.unlockDesk = args['unlock-desk'];
   if (args['epoch-blocks']) cfg.epochBlocks = Number(args['epoch-blocks']);
+  if (args.hathor) cfg.hathor = true;
   if (args['no-hathor']) cfg.hathor = false;
   if (args['no-scrypt']) cfg.scrypt = false;
   if (args['dry-run']) cfg.dryRun = true;
+  if (args.live) cfg.dryRun = false;
   if (args.goal) cfg.goal = args.goal === 'forever' ? null : Number(args.goal);
   if (!cfg.quaiAddress) { console.error(`No Quai payout address. Run "hartii-miner init" and edit ${file}, or pass --quai 0x...`); process.exit(2); }
   const addr = checkQuaiAddress(cfg.quaiAddress);
   if (!addr.ok) { console.error(`${cfg.quaiAddress}: ${addr.reason}.${addr.suggestion ? `\n  Use this spelling instead (the Quai RPC rejects other letter case): ${addr.suggestion}` : ''}`); process.exit(2); }
   if (isTestPayee(cfg.quaiAddress) && !cfg.dryRun) { console.error(`${cfg.quaiAddress} is Hartii's public test address: every Quai reward would go to Hartii, not to you. Set your own address in ${file} or pass --quai 0x...`); process.exit(2); }
-  if (cfg.hathor !== false) cfg.hathor = true;
+  cfg.hathor = cfg.hathor === true;
+  if (cfg.hathor && cfg.hathorPayout === 'own') { const h = checkHathorAddress(cfg.hathorAddress); if (!h.ok) { console.error(`hathorPayout "own" needs a valid hathorAddress: ${h.reason}`); process.exit(2); } }
   if (cfg.scrypt !== false) cfg.scrypt = true;
   if (cfg.kawpow !== false) cfg.kawpow = true;
+  const effectiveHost = cfg.host || DEFAULTS.host;
+  if (!isLoopback(effectiveHost) && !(cfg.allow || []).length && !cfg.dryRun && !args['allow-any']) {
+    console.error(`Refusing to start LIVE on ${effectiveHost} with no allowlist.\n  Pass --allow 192.168.1.0/24 (your LAN CIDR), bind --host 127.0.0.1, or pass --allow-any to accept any IP.`);
+    process.exit(2);
+  }
 
   const own = cfg.hathorPayout === 'own';
-  const hathorLines = !cfg.hathor ? 'Hathor lane is OFF (Quai only).' : own ? `Hathor payout mode: OWN. Hathor blocks you find pay ${cfg.hathorAddress} directly (your own address; no ${HATHOR_MINER_SHARE_PERCENT}% payout from Hartii, you keep variance).` : `${BANNER_LINE}\n  Hathor payout mode: HARTII (pooled). Address (Hartii, public): ${HARTII_HATHOR_ADDRESS}; blocks carry your Quai address as the on-chain tag so Hartii can pay your ${HATHOR_MINER_SHARE_PERCENT}%.`;
-  if (pool) console.log(`Hartii Miner ${VERSION} POOL MODE (MIT, open source)\n  Every reward lands in the pool wallet ${cfg.poolAddress}; miners connect as <their Quai address>.<worker> and are paid by the operator from the round ledger (fee ${cfg.poolFeePercent ?? POOL_FEE_PERCENT}%).\n  Not proven on mainnet until a real ASIC share is accepted by the node. Rewards are locked on-chain for about 17 days (see README).`);
-  else console.log(`Hartii Miner ${VERSION} (MIT, open source, no fee on Quai: 100% of your Quai goes to you)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${hathorLines}`);
+  const feePct = pool ? (cfg.poolFeePercent ?? POOL_FEE_PERCENT) : 0;
+  const dryLine = cfg.dryRun ? '\n  DRY RUN: shares are verified locally, NOTHING is submitted to mainnet. Pass --live (or set "dryRun": false) when ready.' : '';
+  const hathorLines = !cfg.hathor ? 'Hathor lane: OFF (default, Quai-only; pass --hathor to opt in).' : own ? `Hathor payout mode: OWN. Hathor blocks you find pay ${cfg.hathorAddress} directly (your own address; no ${HATHOR_MINER_SHARE_PERCENT}% payout from Hartii, you keep variance).` : `${BANNER_LINE}\n  Hathor payout mode: HARTII (pooled). Address (Hartii, public): ${HARTII_HATHOR_ADDRESS}; blocks carry your Quai address as the on-chain tag so Hartii can pay your ${HATHOR_MINER_SHARE_PERCENT}%.`;
+  if (pool) console.log(`Hartii Miner ${VERSION} POOL MODE (MIT, open source, operator fee ${feePct}%)\n  Every reward lands in the pool wallet ${cfg.poolAddress}; miners connect as <their Quai address>.<worker> and are paid by the operator from the round ledger.\n  Not proven on mainnet until a real ASIC share is accepted by the node. Rewards are locked on-chain for about 18 days (lock 0).${dryLine}`);
+  else console.log(`Hartii Miner ${VERSION} SOLO MODE (MIT, open source, 0% operator fee: 100% of your Quai goes to you)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${hathorLines}${dryLine}`);
   cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath(); cfg.prices ??= true;
   let app;
   try { app = new MinerApp(cfg); } catch (e) { console.error(e.message); process.exit(2); }
@@ -131,22 +153,92 @@ async function start() {
 async function status() {
   let s = null;
   try { s = JSON.parse(readFileSync(statusPath(), 'utf8')); } catch { /* not running */ }
+  const cfg = loadConfig(args.config || configPath());
+  const proofs = readProofEntries(proofsPath(), 20);
+  const lastAccepted = [...proofs].reverse().find((e) => e.outcome === 'accepted') || null;
   let balance = null, balErr = null;
-  try { balance = await htrBalance(HARTII_HATHOR_ADDRESS, { explorer: loadConfig().hathorExplorer || DEFAULTS.hathorExplorer }); } catch (e) { balErr = e.message; }
-  if (args.json) return console.log(JSON.stringify({ running: !!s && Date.now() - s.at < 10_000, status: s, hartiiHathorBalance: balance, balanceError: balErr }, null, 1));
+  if (cfg.hathor === true) {
+    try { balance = await htrBalance(HARTII_HATHOR_ADDRESS, { explorer: cfg.hathorExplorer || DEFAULTS.hathorExplorer }); } catch (e) { balErr = e.message; }
+  }
+  if (args.json) return console.log(JSON.stringify({ running: !!s && Date.now() - s.at < 10_000, status: s, lastProof: lastAccepted, hartiiHathorBalance: balance, balanceError: balErr }, null, 1));
   if (!s) console.log('Hartii Miner is not running (no status file). Start it with: hartii-miner start');
   else if (Date.now() - s.at > 10_000) console.log(`Last status is ${Math.round((Date.now() - s.at) / 1000)}s old: the miner is probably stopped.\n`), console.log(renderTable(s, { balance }));
   else console.log(renderTable(s, { balance }));
-  if (!s || !balance) console.log(balance ? `\nHartii Hathor address ${balance.address}: ${balance.htr.toFixed(2)} HTR (unlocked ${balance.unlocked.toFixed(2)}, locked ${balance.locked.toFixed(2)}), read from the public Hathor explorer.` : `\nHathor balance unavailable: ${balErr}`);
+  console.log(lastAccepted
+    ? `\nLatest accepted mainnet proof:\n  ${formatProofLine(lastAccepted)}`
+    : '\nLatest accepted mainnet proof: none yet (only recorded when a node accepts a live submit).');
+  if (cfg.hathor === true && (!s || !balance)) console.log(balance ? `\nHartii Hathor address ${balance.address}: ${balance.htr.toFixed(2)} HTR (unlocked ${balance.unlocked.toFixed(2)}, locked ${balance.locked.toFixed(2)}), read from the public Hathor explorer.` : `\nHathor balance unavailable: ${balErr}`);
+}
+
+async function initCommand() {
+  const p = args.config || configPath();
+  if (existsSync(p)) { console.log(`${p} already exists, not overwriting.`); return; }
+  const isPool = Boolean(args.pool);
+  const cfg = structuredClone(isPool ? EXAMPLE_POOL_CONFIG : EXAMPLE_CONFIG);
+  const supplied = isPool ? args['pool-address'] : args.quai;
+  if (args.allow) cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
+  if (args['pool-fee'] !== undefined && isPool) {
+    const fee = Number(args['pool-fee']);
+    if (!Number.isFinite(fee) || fee < 0 || fee > 5) { console.error('--pool-fee must be between 0 and 5'); process.exit(2); }
+    cfg.poolFeePercent = fee;
+  }
+  const validateAddr = (raw) => {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return { ok: false, reason: 'address cannot be empty' };
+    const chk = checkQuaiAddress(trimmed);
+    const resolved = chk.ok ? chk.address : chk.suggestion || null;
+    if (!chk.ok && !resolved) return { ok: false, reason: chk.reason };
+    if (isTestPayee(resolved)) return { ok: false, reason: 'that is Hartii\'s public test address — enter your own Cyprus-1 address' };
+    return { ok: true, address: resolved, fixedCase: !chk.ok && Boolean(chk.suggestion) };
+  };
+  if (supplied) {
+    const v = validateAddr(supplied);
+    if (!v.ok) { console.error(`${supplied}: ${v.reason}`); process.exit(2); }
+    if (isPool) cfg.poolAddress = v.address; else cfg.quaiAddress = v.address;
+    writeConfig(cfg, p);
+    console.log(`Wrote ${p} (${isPool ? 'pool' : 'solo'} mode, dryRun: true, hathor: false).${v.fixedCase ? ` Normalized address checksum to ${v.address}.` : ''}`);
+    console.log('Next: run "node src/cli.mjs doctor", test in dry-run, then run "node src/cli.mjs start --live --allow 192.168.1.0/24".');
+    return;
+  }
+  if (process.stdin.isTTY && !args['non-interactive']) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      console.log(`Hartii Miner ${VERSION} first-run setup (${isPool ? 'pool' : 'solo'} mode)`);
+      let chosen = null;
+      while (!chosen) {
+        const ans = await rl.question(`Your Cyprus-1 Quai ${isPool ? 'pool wallet ' : ''}address (starts 0x00...): `);
+        const v = validateAddr(ans);
+        if (!v.ok) { console.log(`  Invalid: ${v.reason}`); continue; }
+        if (v.fixedCase) console.log(`  Normalized mixed-case checksum -> ${v.address}`);
+        chosen = v.address;
+      }
+      if (isPool) cfg.poolAddress = chosen; else cfg.quaiAddress = chosen;
+      if (!cfg.allow.length) {
+        const cidr = (await rl.question('Allowed LAN CIDR for your miners [192.168.1.0/24, enter to accept]: ')).trim();
+        cfg.allow = [cidr || '192.168.1.0/24'];
+      }
+      if (isPool && args['pool-fee'] === undefined) {
+        const f = (await rl.question(`Pool operator fee % (0-5) [${POOL_FEE_PERCENT}]: `)).trim();
+        if (f) {
+          const n = Number(f);
+          if (Number.isFinite(n) && n >= 0 && n <= 5) cfg.poolFeePercent = n;
+        }
+      }
+    } finally { rl.close(); }
+    writeConfig(cfg, p);
+    console.log(`\nSaved ${p} (dryRun: true, hathor: false).`);
+    console.log('1) Check setup:  node src/cli.mjs doctor');
+    console.log('2) Dry-run test: node src/cli.mjs start');
+    console.log('3) Go live:      node src/cli.mjs start --live');
+    return;
+  }
+  writeConfig(cfg, p);
+  if (isPool) console.log(`Wrote ${p} (pool mode, dryRun: true, hathor: false). Set poolAddress to the wallet that should receive every reward; it is empty on purpose.`);
+  else console.log(`Wrote ${p} (solo mode, dryRun: true, hathor: false). quaiAddress is empty: put YOUR Quai address in it (the miner refuses to start without one).`);
 }
 
 switch (cmd) {
-  case 'init': {
-    const p = args.config || configPath();
-    if (existsSync(p)) { console.log(`${p} already exists, not overwriting.`); break; }
-    if (args.pool) { writeConfig(EXAMPLE_POOL_CONFIG, p); console.log(`Wrote ${p} (pool mode). Set poolAddress to the wallet that should receive every reward; it is empty on purpose.`); break; }
-    writeConfig(EXAMPLE_CONFIG, p); console.log(`Wrote ${p}. quaiAddress is empty: put YOUR Quai address in it (the miner refuses to start without one).`); break;
-  }
+  case 'init': await initCommand(); break;
   case 'start': await start(); break;
   case 'status': await status(); break;
   case 'pool-status': {
@@ -162,8 +254,17 @@ switch (cmd) {
     console.log(JSON.stringify(g.toJSON(), null, 1)); break;
   }
   case 'proofs': {
-    let t = ''; try { t = readFileSync(proofsPath(), 'utf8'); } catch { /* none yet */ }
-    console.log(t ? t.trim().split('\n').slice(-Number(args.n || 20)).join('\n') : 'no proofs yet (a proof is written only when a node answers a real submit).'); break;
+    const entries = readProofEntries(proofsPath(), Number(args.n || 20));
+    if (args.json) { console.log(JSON.stringify(entries, null, 2)); break; }
+    if (!entries.length) {
+      console.log('No mainnet accepted proof yet (proofs are written only when a node answers a real live submit; dry-run never writes proofs).');
+      break;
+    }
+    const accepted = entries.filter((e) => e.outcome === 'accepted');
+    console.log('lane | hash | status | url');
+    for (const e of entries) console.log(formatProofLine(e));
+    if (!accepted.length) console.log('\nNote: no accepted mainnet submission recorded yet.');
+    break;
   }
   case 'lmt': {
     let s = null;

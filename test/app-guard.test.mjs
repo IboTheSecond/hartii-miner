@@ -23,7 +23,7 @@ test('end to end: node refuses commitment submits for a structure reason -> guar
   const quai = new QuaiClient({ fetchImpl: async (u, o) => { const b = JSON.parse(o.body); if (b.method === 'quai_getBlockTemplate') return { ok: true, json: async () => ({ result: sha }) }; return { ok: true, json: async () => ({ error: { message: 'invalid auxpow signature' } }) }; } });
   const hathor = new HathorClient({ fetchImpl: async () => ({ ok: true, json: async () => fx('hathor-template.json') }) });
   const sent = [];
-  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, hathorGuard: 'always', startDifficulty: 1, quaiPollMs: 60000, hathorPollMs: 60000, notify: { command: ['x'] } }, { quai, hathor });
+  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, hathor: true, scrypt: false, hathorGuard: 'always', startDifficulty: 1, quaiPollMs: 60000, hathorPollMs: 60000, notify: { command: ['x'] } }, { quai, hathor });
   app.notifier.run = (t, b, tag) => sent.push({ t, b, tag });
   await app.start(); await new Promise((r) => setTimeout(r, 300));
   const c = await rpc(app.sha.port);

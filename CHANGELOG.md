@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 (2026-12-18)
+
+- Safer shippable defaults: `hathor: false` by default in `DEFAULTS` and `EXAMPLE_CONFIG` (opt in with `--hathor` until an on-chain Quai acceptance proves zero leak), `dryRun: true` in fresh `init` configs (pass `--live` or set `"dryRun": false` once your worker shows accepted shares), and live non-loopback startup requires `--allow <cidr>` (or explicit `--allow-any`).
+- Interactive first-run `init` wizard on TTY (`--quai` / `--pool-address` / `--non-interactive` supported): validates mixed-case Cyprus-1 checksums, normalizes lowercase addresses, refuses Hartii's public test address, and configures LAN allowlist.
+- Windows turnkey onboarding: added `start-hartii-miner.bat`, `scripts/install-windows.ps1`, one-screen `QUICKSTART.md`, and upgraded `.github/workflows/release.yml` to package and upload `hartii-miner-pool-vX.Y.Z.zip` + `.sha256` alongside `hartii-sha` binaries.
+- Proof verification & explicit operator fee: `proofs` and `status` now output copy-pasteable `lane | hash | status | url` verification lines (and explicitly state when no mainnet acceptance exists yet); added `--pool-fee <0..5>` printed clearly in the startup banner (0% solo, 1% pool default).
+
 ## 0.7.0 (2026-12-16)
 
 - Upgrade (`native-sha`): rewrote `shani.rs` to use full hardware `SHA256MSG1` / `SHA256MSG2` / `SHA256RNDS2` XMM message-schedule registers and a register-resident `scan_midstate_shani` hot loop (`Block 1 -> Block 2` kept in XMM with 1-cycle `movd` + `bswap` top-32-bit filter, ~3.6x faster than 0.6.0 and ~35x faster than JS).

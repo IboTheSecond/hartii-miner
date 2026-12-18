@@ -35,7 +35,7 @@ test('payee: hartii mode asks the Hathor node for the pinned address whatever th
   const hraw = fx('hathor-template.json');
   const hathor = new HathorClient({ fetchImpl: async (u) => { urls.push(u); return { ok: true, json: async () => structuredClone(hraw) }; } });
   const quai = new QuaiClient({ fetchImpl: async () => ({ ok: true, json: async () => ({ result: fx('quai-sha-template.json').result }) }) });
-  const base = { quaiAddress: TEST, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, kawpow: false, quaiPollMs: 60_000, hathorPollMs: 60_000, hathorGuard: 'off' };
+  const base = { quaiAddress: TEST, allowTestAddress: true, host: '127.0.0.1', port: 0, hathor: true, scrypt: false, kawpow: false, quaiPollMs: 60_000, hathorPollMs: 60_000, hathorGuard: 'off' };
   for (const evil of ['HS7GBbGjgXMgkqZ9Jhb8deSfNkuiv1QuQK', 'whatever', null]) {
     const app = new MinerApp({ ...base, hathorAddress: evil, hathorPayout: 'hartii' }, { quai, hathor });
     assert.equal(app.cfg.hathorAddress, HARTII_HATHOR_ADDRESS);

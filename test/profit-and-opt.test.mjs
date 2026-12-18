@@ -27,7 +27,7 @@ test('with cleanOnQuaiRoot (opt-in) a quairoot change triggers clean=true (flush
   const hathor = new HathorClient({
     fetchImpl: async () => ({ ok: true, json: async () => ({ ...structuredClone(hraw), parents: [hSeq.toString(16).padStart(64, '0'), hraw.parents[1]] }) }),
   });
-  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, quaiPollMs: 60_000, hathorPollMs: 60_000, hathorGuard: 'off', cleanOnQuaiRoot: true }, { quai, hathor });
+  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, hathor: true, scrypt: false, quaiPollMs: 60_000, hathorPollMs: 60_000, hathorGuard: 'off', cleanOnQuaiRoot: true }, { quai, hathor });
   const cleans = [];
   const origSetJob = app.sha.setJob.bind(app.sha);
   app.sha.setJob = (job, clean) => { cleans.push({ id: job.id, clean, quairoot: job.quairoot }); return origSetJob(job, clean); };
@@ -45,7 +45,7 @@ test('with cleanOnQuaiRoot (opt-in) a quairoot change triggers clean=true (flush
 
   // Re-run with fast poll to observe clean=true on quairoot change and clean=false on Hathor-only change
   rootSeq = 0; hSeq = 0; cleans.length = 0;
-  const app2 = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, quaiPollMs: 60, hathorPollMs: 60_000, hathorGuard: 'off', cleanOnQuaiRoot: true }, { quai, hathor });
+  const app2 = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, hathor: true, scrypt: false, quaiPollMs: 60, hathorPollMs: 60_000, hathorGuard: 'off', cleanOnQuaiRoot: true }, { quai, hathor });
   const orig2 = app2.sha.setJob.bind(app2.sha);
   app2.sha.setJob = (job, clean) => { cleans.push({ clean, quairoot: job.quairoot }); return orig2(job, clean); };
   await app2.start();
@@ -70,7 +70,7 @@ test('Hathor lane survives transient 429 errors within hathorMaxStaleMs instead 
       return { ok: true, json: async () => structuredClone(hraw) };
     },
   });
-  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, scrypt: false, quaiPollMs: 60_000, hathorPollMs: 50, hathorMaxStaleMs: 10_000, hathorGuard: 'off' }, { quai, hathor });
+  const app = new MinerApp({ quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, hathor: true, scrypt: false, quaiPollMs: 60_000, hathorPollMs: 50, hathorMaxStaleMs: 10_000, hathorGuard: 'off' }, { quai, hathor });
   await app.start();
   await new Promise((r) => setTimeout(r, 120));
   assert.ok(app.tpl.hathor, 'initial Hathor template loaded');

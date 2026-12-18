@@ -39,7 +39,8 @@ export async function runDoctor(cfg, { quai = new QuaiClient({ rpc: cfg.quaiRpc 
   add('Quai address', a.ok ? 'ok' : 'fail', a.ok ? a.address : `${a.reason}${a.suggestion ? `. Use ${a.suggestion}` : ''}`);
   if (a.ok && isTestPayee(cfg.quaiAddress) && !cfg.allowTestAddress) add('Payout is not yours', 'fail', "this is Hartii's public test address: every Quai reward would go to Hartii. Set your own address");
   for (const [what, list, ws] of [['quaiRpc', cfg.quaiRpc], ['hathorNode', cfg.hathorNode], ['quaiWs', cfg.quaiWs, true]]) for (const u of [].concat(list ?? [])) { const why = unsafeEndpoint(u, { ws }); if (why) add(`Endpoint ${what}`, 'fail', why); }
-  if (a.ok) { try { quaiTag(cfg.quaiAddress); add('Hathor tag', 'ok', 'your address is embedded in every Hathor block you find (the 10% share is paid to it)'); } catch (e) { add('Hathor tag', 'fail', e.message); } }
+  if (cfg.hathor && a.ok) { try { quaiTag(cfg.quaiAddress); add('Hathor tag', 'ok', 'your address is embedded in every Hathor block you find (the 10% share is paid to it)'); } catch (e) { add('Hathor tag', 'fail', e.message); } }
+  else add('Hathor lane', 'ok', 'OFF (default, Quai-only; pass --hathor to opt in)');
 
   if (cfg.unlockDesk) {
     const desk = await verifyUnlockDeskCode(quai, cfg.unlockDesk);

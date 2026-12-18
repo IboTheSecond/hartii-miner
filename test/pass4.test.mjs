@@ -77,7 +77,7 @@ test('hathorPayout: hartii (default) pins the on-chain address to Hartii and ign
   assert.equal(checkHathorAddress(HARTII_HATHOR_ADDRESS).ok, true);
   assert.equal(checkHathorAddress('HG4Frrn5xoZw93d3ZRoB6rfKnaqJoEiKz2').ok, false, 'checksum');
   assert.equal(checkHathorAddress('1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2').ok, false, 'a Bitcoin address is not accepted');
-  const base = { quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0 };
+  const base = { quaiAddress: ADDR, allowTestAddress: true, host: '127.0.0.1', port: 0, hathor: true };
   const a = new MinerApp({ ...base, hathorAddress: 'HNotUsedHereBecauseHartiiModeIgnoresIt' });
   assert.equal(a.cfg.hathorPayout, 'hartii'); assert.equal(a.cfg.hathorAddress, HARTII_HATHOR_ADDRESS);
   assert.throws(() => new MinerApp({ ...base, hathorPayout: 'own' }), /valid hathorAddress/);

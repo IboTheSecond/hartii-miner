@@ -45,12 +45,14 @@ export class MinerApp extends EventEmitter {
       if (cfg.hathor !== true) this.cfg.hathor = false; // the Hathor lane pays Hartii and its 10% terms are per own machine: off in pool mode unless set explicitly
       this.cfg.kawpow = false; // GPU shares cannot be verified without the DAG (see README, "Run a pool"): a pool would pay for claimed work, so the lane is solo-only
     }
-    // hathorPayout: 'hartii' (default) = pooled to Hartii's address, the miner earns 10% in QUAI; 'own' = rewards go to the miner's own Hathor address, no 10% payout.
-    // In 'hartii' mode any hathorAddress in the config is ignored on purpose (the on-chain address must be Hartii's, or nobody can pay the 10%).
+    // hathorPayout: 'own' = rewards go to the miner's own Hathor address; 'hartii' = pooled to Hartii's address, the miner earns 10% in QUAI.
+    // Only validate hathorAddress when the Hathor lane is actually enabled (hathor is OFF by default).
     this.cfg.hathorPayout = this.cfg.hathorPayout === 'own' ? 'own' : 'hartii';
     if (this.cfg.hathorPayout === 'own') {
-      const h = checkHathorAddress(cfg.hathorAddress);
-      if (!h.ok) throw new Error(`hathorPayout "own" needs a valid hathorAddress: ${h.reason}`);
+      if (this.cfg.hathor) {
+        const h = checkHathorAddress(cfg.hathorAddress);
+        if (!h.ok) throw new Error(`hathorPayout "own" needs a valid hathorAddress: ${h.reason}`);
+      }
     } else this.cfg.hathorAddress = HARTII_HATHOR_ADDRESS;
     if (!this.cfg.quaiAddress) throw new Error('quaiAddress is required');
     if (!cfg.skipAddressCheck) { const a = checkQuaiAddress(this.cfg.quaiAddress); if (!a.ok) throw new Error(`quaiAddress ${this.cfg.quaiAddress}: ${a.reason}${a.suggestion ? `. Use ${a.suggestion}` : ''}`); }

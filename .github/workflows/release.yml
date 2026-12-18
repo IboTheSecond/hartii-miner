@@ -56,3 +56,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$GITHUB_REF_NAME" "${{ matrix.asset }}" "${{ matrix.asset }}.sha256" --clobber
+
+  upload-pool-bundle:
+    needs: create-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Verify tests & package pool bundle
+        run: |
+          npm test
+          node src/cli.mjs test
+          ASSET="hartii-miner-pool-${GITHUB_REF_NAME}.zip"
+          STAGE="hartii-miner-${GITHUB_REF_NAME}"
+          mkdir -p "$STAGE"
+          cp -r src scripts docs package.json start-hartii-miner.bat QUICKSTART.md README.md CHANGELOG.md LICENSE "$STAGE/"
+          zip -rq "$ASSET" "$STAGE"
+          sha256sum "$ASSET" > "${ASSET}.sha256"
+          echo "ASSET=$ASSET" >> "$GITHUB_ENV"
+      - name: Upload pool bundle & checksum to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" "$ASSET" "${ASSET}.sha256" --clobber

@@ -39,7 +39,7 @@ export const DEFAULTS = {
   hathorPollMs: 5000,
   hathorMaxStaleMs: 25_000,
   quaiWs: null,
-  hathor: true,
+  hathor: false,                // off by default until a real mainnet acceptance proves zero leak; opt in with --hathor or hathor: true
   scrypt: true,
 };
 
