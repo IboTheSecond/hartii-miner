@@ -40,7 +40,7 @@ const contractEtx = (hash, to, contract, value, lock = 3, delegate = null) => ({
   value: '0x' + BigInt(value).toString(16),
 });
 
-const DESK = '0x0059B80b1c593Df5D51131e05c695908b30f0660';
+const DESK = '0x0073d63dF79E11AF570C08E83ac7F59d995582bF';
 
 test('quai-payouts >4000-block cutoff: scans around each round height so 600 rounds across 6000 blocks resolve, and unscanned rounds are never labelled not-found', async () => {
   // 600 rounds spaced 10 blocks apart (100,000 .. 105,990 => 6,000-block span > 4000!)
@@ -208,7 +208,7 @@ test('LmtTrancheBook uses plain redeem-height bonus when no deskAddress is confi
   assert.equal(deskSummary.lockedWorkers[0].bonusBps, 2002);
 });
 
-test('UnlockDesk code hash & byte-0 guard: rejects arbitrary non-UnlockDesk stubs and refuses/warns lockByte=0 with live UnlockDesk 0x0059B80b1c593Df5D51131e05c695908b30f0660', async () => {
+test('UnlockDesk code hash & byte-0 guard: rejects arbitrary non-UnlockDesk stubs and refuses/warns lockByte=0 with live UnlockDesk v2 0x0073d63dF79E11AF570C08E83ac7F59d995582bF', async () => {
   assert.equal(advisorMod.LIVE_UNLOCK_DESK_ADDRESS, DESK);
   assert.equal(COINBASE_MATURITY_BLOCKS, 241_920, 'COINBASE_MATURITY_BLOCKS must match go-quai ConversionLockPeriod (241,920)');
 

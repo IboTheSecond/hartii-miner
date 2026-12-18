@@ -5,9 +5,15 @@ import { keccak256 } from '../lib/keccak.mjs';
 import { LOCKUP_BLOCKS } from './rewards.mjs';
 import { BPS, WEI, lockBonusBps, lockedFaceWei, discountPriceWei, breakEvenDiscountBps } from '../pool/lmt.mjs';
 
-export const LIVE_UNLOCK_DESK_ADDRESS = '0x0059B80b1c593Df5D51131e05c695908b30f0660';
-// Pinned Cyprus-1 UnlockDesk runtime bytecode keccak256 hash (12,466 bytes deployed at LIVE_UNLOCK_DESK_ADDRESS)
+export const LIVE_UNLOCK_DESK_ADDRESS = '0x0073d63dF79E11AF570C08E83ac7F59d995582bF';
+// Deprecated v1 UnlockDesk (kept only to warn operators who still point a node at it).
+export const LEGACY_UNLOCK_DESK_ADDRESS = '0x0059B80b1c593Df5D51131e05c695908b30f0660';
+// Pinned Cyprus-1 UnlockDesk v2 runtime bytecode keccak256 hash (13,051 bytes deployed at LIVE_UNLOCK_DESK_ADDRESS, block 11,671,310).
 export const KNOWN_UNLOCK_DESK_CODE_HASHES = Object.freeze(new Set([
+  '0x67229faad011ba4ffe3830bc23bf44eb0faa3753c98b4340d52bb119e173e734',
+]));
+// Legacy v1 UnlockDesk runtime bytecode keccak256 hash (12,466 bytes at LEGACY_UNLOCK_DESK_ADDRESS).
+export const LEGACY_UNLOCK_DESK_CODE_HASHES = Object.freeze(new Set([
   '0x20ad7c1ee6a0b57d58041fafcb3f983942dd803785afd112e6af342bb054a607',
 ]));
 
@@ -106,6 +112,16 @@ export async function verifyUnlockDeskCode(quai, deskAddress, { lockByte = null,
     const codeHash = '0x' + keccak256(Buffer.from(hex, 'hex')).toString('hex');
     const normalizedAllowed = new Set([...(allowedCodeHashes || [])].map((h) => String(h).toLowerCase()));
     if (!normalizedAllowed.has(codeHash.toLowerCase())) {
+      if (LEGACY_UNLOCK_DESK_CODE_HASHES.has(codeHash.toLowerCase())) {
+        return {
+          ok: true,
+          status: 'unlockdesk-legacy',
+          address: addr.address,
+          codeBytes,
+          codeHash,
+          warning: `deprecated UnlockDesk v1 bytecode detected at ${addr.address}; upgrade --node.lockup-contract-address to v2 (${LIVE_UNLOCK_DESK_ADDRESS})`,
+        };
+      }
       return {
         ok: false,
         status: 'unknown-contract',

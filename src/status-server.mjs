@@ -6,6 +6,8 @@ import { isLoopback } from './security.mjs';
 
 const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hartii Miner status</title><link rel="stylesheet" href="/app.css"></head>
 <body><h1>Hartii Miner <span id="ver"></span> <small id="mode"></small></h1><p id="meta"></p>
+<h2>Lanes &amp; Health</h2><table id="lanes"><thead><tr><th>lane</th><th>template age</th><th>rpc errors</th></tr></thead><tbody></tbody></table>
+<h2>HashGate Hardware Pass</h2><p id="hg">disabled</p>
 <h2>Workers</h2><table id="workers"><thead><tr><th>worker</th><th>address</th><th>algo</th><th>1m</th><th>15m</th><th>diff</th><th>sh/min</th><th>age factor</th><th>ok</th><th>stale</th><th>bad</th><th>best</th><th>last</th></tr></thead><tbody></tbody></table>
 <h2>Pool (PPLNS)</h2><p id="pool"></p><table id="window"><thead><tr><th>address in window</th><th>share</th></tr></thead><tbody></tbody></table>
 <h2>Rounds (node-accepted workshares)</h2><table id="rounds"><thead><tr><th>time</th><th>lane</th><th>status</th><th>height</th><th>hash</th><th>window shares</th></tr></thead><tbody></tbody></table>
@@ -21,7 +23,10 @@ const ago=(t)=>t?Math.max(0,Math.round((Date.now()-t)/1000))+'s':'never';
 function fill(sel,rows){const tb=$(sel+' tbody');tb.replaceChildren();for(const r of rows){const tr=document.createElement('tr');for(const c of r){const td=document.createElement('td');td.textContent=String(c);tr.appendChild(td)}tb.appendChild(tr)}}
 async function tick(){try{const s=await (await fetch('/api/status',{cache:'no-store'})).json();
 $('#ver').textContent=s.version;$('#mode').textContent=s.mode+' mode';
-$('#meta').textContent='uptime '+s.uptimeSec+'s, coinbase '+s.quaiAddress+', SHA '+fh(s.shaHashrate)+', Scrypt '+fh(s.scryptHashrate)+', shares ok '+s.shares.accepted+' / rejected '+s.shares.rejected;
+const totalSh=(s.shares.accepted||0)+(s.shares.rejected||0);const eff=totalSh>0?((s.shares.accepted/totalSh)*100).toFixed(1)+'%':'-';
+$('#meta').textContent='uptime '+s.uptimeSec+'s, coinbase '+s.quaiAddress+', SHA '+fh(s.shaHashrate)+', Scrypt '+fh(s.scryptHashrate)+', KawPoW '+fh(s.kawpowHashrate)+', shares ok '+s.shares.accepted+' / rejected '+s.shares.rejected+' ('+eff+' eff)';
+const laneRows=[];const ln=s.lanes||{};for(const [k,lb] of [['quai','SHA-256'],['quaiScrypt','Scrypt'],['quaiKawpow','KawPoW']]){if(ln[k]){const age=ln[k].lastTemplateAt?Math.max(0,Math.round(((s.at||Date.now())-ln[k].lastTemplateAt)/1000))+'s':'none';laneRows.push([lb,age,ln[k].errors||0]);}}fill('#lanes',laneRows);
+const hg=s.hashgatePass;$('#hg').textContent=hg&&hg.enabled?('online at '+hg.url+' · solved '+hg.totalSolved+' · hashes '+hg.totalHashes+' · origins '+hg.pairedOriginsCount+(hg.activeSolves?' · active '+hg.activeSolves:'')):'disabled (start with --hashgate-pass)';
 fill('#workers',s.workers.map(w=>[w.worker,w.address||'-',w.algo,fh(w.hashrate1m),fh(w.hashrate15m),+(+w.diff).toPrecision(4),w.sharesPerMin,w.avgTimeFactor??'-',w.accepted,w.stale,w.invalid,+(+w.bestDiff).toPrecision(3),ago(w.lastShare)]));
 const p=s.pool;$('#pool').textContent=p?('fee '+p.feePercent+'%, window '+p.windowWorkshares+' workshares ('+p.windowShares+' shares in memory), rounds recorded '+p.rounds):'solo mode: no pool accounting';
 fill('#window',(p?p.window:[]).map(x=>[x.address,x.pct+'%']));
@@ -49,6 +54,10 @@ export function formatPrometheus(s) {
     `hartii_miner_shares_total{result="accepted"} ${num(sh.accepted)}`,
     `hartii_miner_shares_total{result="rejected"} ${num(sh.rejected)}`,
     `hartii_miner_shares_total{result="stale_accepted"} ${num(sh.staleAccepted)}`,
+    '# TYPE hartii_miner_shares_efficiency_ratio gauge',
+    `hartii_miner_shares_efficiency_ratio ${((num(sh.accepted) + num(sh.rejected)) > 0 ? num(sh.accepted) / (num(sh.accepted) + num(sh.rejected)) : 1).toFixed(6)}`,
+    '# TYPE hartii_miner_best_diff gauge',
+    `hartii_miner_best_diff ${Math.max(0, ...(Array.isArray(s?.workers) ? s.workers.map((w) => num(w?.bestDiff)) : [0]))}`,
     '# TYPE hartii_miner_network_accepted_total counter',
     `hartii_miner_network_accepted_total ${num(s?.networkAccepted)}`,
     '# TYPE hartii_miner_workers_active gauge',
@@ -74,6 +83,8 @@ export function formatPrometheus(s) {
     lines.push(`hartii_miner_hashgate_hashes_total ${num(s.hashgatePass.totalHashes)}`);
     lines.push('# TYPE hartii_miner_hashgate_paired_origins gauge');
     lines.push(`hartii_miner_hashgate_paired_origins ${num(s.hashgatePass.pairedOriginsCount)}`);
+    lines.push('# TYPE hartii_miner_hashgate_active_solves gauge');
+    lines.push(`hartii_miner_hashgate_active_solves ${num(s.hashgatePass.activeSolves)}`);
   }
   lines.push('');
   return lines.join('\n');
@@ -88,20 +99,25 @@ export class StatusServer {
   #healthCheck() {
     let s = null;
     try { s = this.getSnapshot?.() ?? null; } catch { return { ok: false, body: 'snapshot failed\n' }; }
-    if (!s?.lanes?.quai) return { ok: true, body: 'ok\n' };
+    const lanes = s?.lanes;
+    if (!lanes) return { ok: true, body: 'ok\n' };
+    const entries = [['quai', 'sha'], ['quaiScrypt', 'scrypt'], ['quaiKawpow', 'kawpow']].filter(([k]) => Boolean(lanes[k]));
+    if (!entries.length) return { ok: true, body: 'ok\n' };
     const now = Number(s.at) || Date.now();
-    const q = s.lanes.quai;
-    const last = Number(q.lastTemplateAt) || 0;
-    if (last > 0) {
-      const ageMs = now - last;
-      if (ageMs > this.maxTemplateAgeMs) {
-        return { ok: false, body: `stale: quai sha template is ${Math.round(ageMs / 1000)}s old (max ${Math.round(this.maxTemplateAgeMs / 1000)}s)\n` };
+    const stale = [];
+    for (const [key, label] of entries) {
+      const q = lanes[key];
+      const last = Number(q.lastTemplateAt) || 0;
+      if (last > 0) {
+        const ageMs = now - last;
+        if (ageMs > this.maxTemplateAgeMs) {
+          stale.push(`quai ${label} template is ${Math.round(ageMs / 1000)}s old (max ${Math.round(this.maxTemplateAgeMs / 1000)}s)`);
+        }
+      } else if ((Number(q.errors) || 0) > 0 || (Number(s.uptimeSec) || 0) * 1000 > this.maxTemplateAgeMs) {
+        stale.push(`no quai ${label} template received (rpc errors: ${Number(q.errors) || 0})`);
       }
-      return { ok: true, body: 'ok\n' };
     }
-    if ((Number(q.errors) || 0) > 0 || (Number(s.uptimeSec) || 0) * 1000 > this.maxTemplateAgeMs) {
-      return { ok: false, body: `stale: no quai sha template received (rpc errors: ${Number(q.errors) || 0})\n` };
-    }
+    if (stale.length) return { ok: false, body: `stale: ${stale.join('; ')}\n` };
     return { ok: true, body: 'ok\n' };
   }
 

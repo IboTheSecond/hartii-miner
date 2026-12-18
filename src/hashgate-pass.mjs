@@ -10,6 +10,7 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { VERSION } from './constants.mjs';
+import { HeaderScanner } from './lib/sha256d-fast.mjs';
 
 export const DEFAULT_HASHGATE_PORT = 8402;
 export const HASHGATE_PROFILES = ['quai/scrypt-v1', 'quai/sha256d-v1'];
@@ -272,7 +273,7 @@ export class HashGatePassServer {
     this.totalHashes += guesses;
   }
 
-  #solveNative(offer, remainingGlobalHashBudget) {
+  async #solveNative(offer, remainingGlobalHashBudget) {
     const profile = offer?.extra?.profile;
     const job = offer?.extra?.job;
     if (!job?.work || (profile !== 'quai/scrypt-v1' && profile !== 'quai/sha256d-v1')) {
@@ -295,6 +296,7 @@ export class HashGatePassServer {
       throw err;
     }
     const target = (1n << 256n) / amt - 1n;
+    const targetTop = Number(target >> 224n);
     const extraNonce2 = '0x' + randomBytes(4).toString('hex');
     const timeHex = '0x' + String(job.work.time ?? '').replace(/^0x/i, '').toLowerCase();
     const startNonce = randomBytes(4).readUInt32LE(0);
@@ -315,6 +317,8 @@ export class HashGatePassServer {
     const started = this.nowFn();
     const deadline = started + this.maxSolveMs;
     const isSha = profile === 'quai/sha256d-v1';
+    const scanner = isSha ? new HeaderScanner(baseHeader) : null;
+    const yieldMask = isSha ? 0x0fff : 0x7f;
 
     for (let i = 0; i < maxTries; i++) {
       if ((i & 0x3f) === 0 && i > 0 && this.nowFn() >= deadline) {
@@ -323,11 +327,21 @@ export class HashGatePassServer {
         err.statusCode = 408;
         throw err;
       }
+      if ((i & yieldMask) === 0 && i > 0) {
+        // Keep GET /status and POST /pair responsive during long solves.
+        await new Promise((r) => setImmediate(r));
+      }
       const nonce = (startNonce + i) >>> 0;
-      baseHeader.writeUInt32LE(nonce, 76);
-      const digest = isSha
-        ? sha256d(baseHeader)
-        : scryptSync(baseHeader, baseHeader, 32, { N: 1024, r: 1, p: 1 });
+      let digest = null;
+      if (isSha) {
+        const top = scanner.top(nonce);
+        if (top > targetTop) continue;
+        digest = scanner.last();
+      } else {
+        baseHeader.writeUInt32LE(nonce, 76);
+        digest = scryptSync(baseHeader, baseHeader, 32, { N: 1024, r: 1, p: 1 });
+        if (digest.readUInt32LE(28) > targetTop) continue;
+      }
       const score = BigInt('0x' + Buffer.from(digest).reverse().toString('hex'));
       if (score <= target) {
         this.totalSolved++;
@@ -336,6 +350,7 @@ export class HashGatePassServer {
           guesses: i + 1,
           elapsedMs: Math.max(0, this.nowFn() - started),
           device: this.deviceName,
+          engine: isSha ? 'midstate-sha256d' : 'node-scrypt-1024',
           profile,
           solution: {
             extraNonce2,
@@ -506,7 +521,7 @@ export class HashGatePassServer {
           const remainingBudget = Math.max(0, this.maxGlobalHashesPerMin - this.globalHashesInWindow);
           const result = this.externalHardwareSolver
             ? await this.externalHardwareSolver(offer)
-            : this.#solveNative(offer, remainingBudget);
+            : await this.#solveNative(offer, remainingBudget);
           if (this.externalHardwareSolver) {
             this.totalSolved++;
             this.#recordActualHashes(Number(result?.guesses ?? estHashes));

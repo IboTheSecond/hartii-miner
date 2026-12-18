@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0 (2026-12-18)
+
+- Live UnlockDesk v2 pin (`src/quai/ledger-advisor.mjs`): updated `LIVE_UNLOCK_DESK_ADDRESS` to Cyprus-1 `UnlockDesk` v2 (`0x0073d63dF79E11AF570C08E83ac7F59d995582bF`, block `11,671,310`, `13,051` bytes, `keccak256 0x67229faad011ba4ffe3830bc23bf44eb0faa3753c98b4340d52bb119e173e734`). Deprecated v1 hash (`0x20ad7c1e...a607`) moved to `LEGACY_UNLOCK_DESK_CODE_HASHES` so `verifyUnlockDeskCode()` warns cleanly (`status: 'unlockdesk-legacy'`) while still rejecting arbitrary stubs.
+- Hardware Pass midstate SHA-256d + non-blocking solver (`src/hashgate-pass.mjs`): switched `quai/sha256d-v1` to `HeaderScanner` midstate + top-32-bit pre-filter (4-5x faster than per-nonce `node:crypto`, zero BigInt churn on misses), added top-32-bit filter for Scrypt, and made `#solveNative()` yield cooperatively via `setImmediate` so `GET /status` and `POST /pair` stay responsive mid-solve.
+- WebSocket silent-drop watchdog (`src/quai/ws-trigger.mjs`): added `idleTimeoutMs` (default `90 s`) resetting on every frame and forcing reconnect if a remote WS node silently drops TCP without sending FIN.
+- Multi-lane `/health`, Prometheus metrics & status dashboard (`src/status-server.mjs`): `/health` now checks every enabled lane (`quai`, `quaiScrypt`, `quaiKawpow`); added `hartii_miner_shares_efficiency_ratio`, `hartii_miner_best_diff`, and `hartii_miner_hashgate_active_solves` to `/metrics`; updated read-only dashboard HTML with Lane Health, Efficiency %, and HashGate Hardware Pass status.
+
 ## 0.10.0 (2026-12-18)
 
 - HashGate Hardware Pass (`src/hashgate-pass.mjs`, `src/app.mjs`, `src/cli.mjs`, `src/ui.mjs`, `src/status-server.mjs`): added opt-in `--hashgate-pass` (and standalone `hartii-miner hashgate-pass`) running a zero-dependency loopback Hardware Pass daemon on `127.0.0.1:8402` (`--hashgate-port`, `--hashgate-token`, `--hashgate-origin`), implementing `POST /pair`, `GET /status`, and `POST /solve` for `quai/scrypt-v1` (Node `crypto.scryptSync`, `N=1024,r=1,p=1`) and `quai/sha256d-v1`.

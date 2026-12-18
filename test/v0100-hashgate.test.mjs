@@ -494,16 +494,16 @@ test('End-to-end HashGate Scrypt Stratum :3334 integration + MinerApp --hashgate
   assert.equal(existsSync(stateFile), false, 'hashgate-pass.json must be removed on clean stop');
 });
 
-test('v0.10.0 CLI & version fence: --help documents --hashgate-pass, package.json/VERSION/Cargo.toml/CHANGELOG agree on 0.10.0', () => {
+test('v0.10.0+ CLI & version fence: --help documents --hashgate-pass, package.json/VERSION/Cargo.toml/CHANGELOG agree on 0.11.0', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const cargo = readFileSync(join(root, 'native-sha/Cargo.toml'), 'utf8');
   const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
   const help = spawnSync(process.execPath, [join(root, 'src/cli.mjs'), '--help'], { encoding: 'utf8', timeout: 10_000 });
 
-  assert.equal(pkg.version, '0.10.0');
-  assert.equal(VERSION, '0.10.0');
-  assert.match(cargo, /version\s*=\s*"0\.10\.0"/);
-  assert.match(changelog, /^# Changelog\s+## 0\.10\.0 \(2026-12-18\)/);
+  assert.equal(pkg.version, '0.11.0');
+  assert.equal(VERSION, '0.11.0');
+  assert.match(cargo, /version\s*=\s*"0\.11\.0"/);
+  assert.match(changelog, /^# Changelog\s+## 0\.11\.0 \(2026-12-18\)/);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /--hashgate-pass/);
   assert.match(help.stdout, /--hashgate-port/);
