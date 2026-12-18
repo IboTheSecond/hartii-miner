@@ -67,6 +67,14 @@ export function formatPrometheus(s) {
       if (s.lanes[key]) lines.push(`hartii_miner_rpc_errors_total{lane="${label}"} ${num(s.lanes[key].errors)}`);
     }
   }
+  if (s?.hashgatePass?.enabled) {
+    lines.push('# TYPE hartii_miner_hashgate_solves_total counter');
+    lines.push(`hartii_miner_hashgate_solves_total ${num(s.hashgatePass.totalSolved)}`);
+    lines.push('# TYPE hartii_miner_hashgate_hashes_total counter');
+    lines.push(`hartii_miner_hashgate_hashes_total ${num(s.hashgatePass.totalHashes)}`);
+    lines.push('# TYPE hartii_miner_hashgate_paired_origins gauge');
+    lines.push(`hartii_miner_hashgate_paired_origins ${num(s.hashgatePass.pairedOriginsCount)}`);
+  }
   lines.push('');
   return lines.join('\n');
 }

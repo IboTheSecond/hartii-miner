@@ -7,7 +7,8 @@ import { cpus } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { MinerApp } from './app.mjs';
-import { configPath, homeDir, statusPath, proofsPath, guardPath, loadConfig, writeConfig, EXAMPLE_CONFIG, EXAMPLE_POOL_CONFIG, isQuaiAddress } from './config.mjs';
+import { configPath, homeDir, statusPath, proofsPath, guardPath, hashgatePassPath, loadConfig, writeConfig, EXAMPLE_CONFIG, EXAMPLE_POOL_CONFIG, isQuaiAddress } from './config.mjs';
+import { HashGatePassServer, DEFAULT_HASHGATE_PORT } from './hashgate-pass.mjs';
 import { BANNER_LINE, HARTII_HATHOR_ADDRESS, HATHOR_MINER_SHARE_PERCENT, DEFAULT_TEST_QUAI_ADDRESS, DEFAULTS, POOL_FEE_PERCENT } from './constants.mjs';
 import { renderTable, renderPool } from './ui.mjs';
 import { htrBalance } from './hathor/balance.mjs';
@@ -52,16 +53,23 @@ options for start:
   --goal <n|forever>       stop after n network submissions accepted by Quai/Hathor nodes (default forever)
   --live                   submit target-meeting shares to mainnet (overrides dryRun: true in config.json)
   --dry-run                never submit to network (default in fresh init config.json)
-  --no-hathor  --no-scrypt  --no-kawpow  --plain (no screen redraw)  --non-interactive (for init)`;
+  --hashgate-pass          start the loopback HashGate Hardware Pass daemon (127.0.0.1:8402, pairing required)
+  --hashgate-port <n>      port for --hashgate-pass (default 8402, strictly bound to 127.0.0.1)
+  --hashgate-token <tok>   pairing token for --hashgate-pass (or HASHGATE_MINER_TOKEN; random if omitted)
+  --hashgate-origin <list> comma-separated pre-approved HTTPS/loopback origins for --hashgate-pass
+  --no-hathor  --no-scrypt  --no-kawpow  --plain (no screen redraw)  --non-interactive (for init)
+  hashgate-pass [options]  run ONLY the loopback HashGate Hardware Pass daemon (127.0.0.1:8402)`;
 
 const BOOL_FLAGS = new Set([
   'no-hathor', 'hathor', 'no-scrypt', 'no-kawpow', 'dry-run', 'live',
   'allow-any', 'non-interactive', 'plain', 'json', 'pool', 'help', 'version', 'force',
+  'hashgate-pass',
 ]);
 const VALUE_FLAGS = new Set([
   'config', 'quai', 'unlock-desk', 'epoch-blocks', 'ws', 'port', 'scrypt-port', 'kawpow-port',
   'host', 'mode', 'pool-address', 'pool-fee', 'data-dir', 'status-port', 'hathor-payout', 'hathor-address',
   'cpu-threads', 'allow', 'max-conns', 'goal', 'n', 'height', 'discount', 'face', 'sha', 'scrypt', 'kawpow',
+  'hashgate-port', 'hashgate-token', 'hashgate-origin',
 ]);
 
 function parseArgs(argv) {
@@ -158,6 +166,10 @@ async function start() {
   if (args['no-scrypt']) cfg.scrypt = false;
   if (args['dry-run'] !== undefined) cfg.dryRun = Boolean(args['dry-run']);
   if (args.live) cfg.dryRun = false;
+  if (args['hashgate-pass'] !== undefined) cfg.hashgatePass = Boolean(args['hashgate-pass']);
+  if (args['hashgate-port'] !== undefined) cfg.hashgatePort = parsePortOpt(args['hashgate-port'], '--hashgate-port');
+  if (args['hashgate-token'] !== undefined) cfg.hashgateToken = String(args['hashgate-token']);
+  if (args['hashgate-origin'] !== undefined) cfg.hashgateOrigins = String(args['hashgate-origin']).split(',').map((x) => x.trim()).filter(Boolean);
   if (args.goal !== undefined) cfg.goal = args.goal === 'forever' ? null : parsePosIntOpt(args.goal, '--goal');
   if (!cfg.quaiAddress) { console.error(`No Quai payout address. Run "hartii-miner init" and edit ${file}, or pass --quai 0x...`); process.exit(2); }
   const addr = checkQuaiAddress(cfg.quaiAddress);
@@ -180,6 +192,7 @@ async function start() {
   if (pool) console.log(`Hartii Miner ${VERSION} POOL MODE (MIT, open source, operator fee ${feePct}%)\n  Every reward lands in the pool wallet ${cfg.poolAddress}; miners connect as <their Quai address>.<worker> and are paid by the operator from the round ledger.\n  Not proven on mainnet until a real ASIC share is accepted by the node. Rewards are locked on-chain for about 18 days (lock 0).${dryLine}`);
   else console.log(`Hartii Miner ${VERSION} SOLO MODE (MIT, open source, 0% operator fee: 100% of your Quai goes to you)\n  Quai: your hash earns Quai paid to ${cfg.quaiAddress}\n  ${hathorLines}${dryLine}`);
   cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath(); cfg.prices ??= true;
+  if (cfg.hashgatePass) cfg.hashgatePassFile ??= hashgatePassPath();
   let app;
   try { app = new MinerApp(cfg); } catch (e) { console.error(e.message); process.exit(2); }
   try {
@@ -189,11 +202,15 @@ async function start() {
     if (e?.code === 'EADDRINUSE') {
       const pm = /:(\d+)\s*$/.exec(String(e.message || ''));
       const portLabel = e.port ?? (pm ? pm[1] : 'configured port');
-      console.error(`Port ${portLabel} is already in use: is Hartii Miner already running?\n  Stop the other instance or pass --port / --scrypt-port / --kawpow-port / --status-port.`);
+      console.error(`Port ${portLabel} is already in use: is Hartii Miner already running?\n  Stop the other instance or pass --port / --scrypt-port / --kawpow-port / --status-port / --hashgate-port.`);
       process.exit(2);
     }
     console.error(`Failed to start miner: ${printable(e?.message || String(e))}`);
     process.exit(2);
+  }
+  if (app.hashgatePass) {
+    console.log(`HashGate Hardware Pass listening on ${app.hashgatePass.url} (loopback only, pairing required)`);
+    console.log(`  Pairing token: ${app.hashgatePass.pairingToken}`);
   }
   let cpu = null, cpuStop = false;
   const cpuThreads = args['cpu-threads'] ?? cfg.cpuThreads;
@@ -443,6 +460,49 @@ switch (cmd) {
     if (!cfg.quaiAddress) { console.error('No Quai address: run init and edit the config, or pass --quai 0x...'); process.exit(2); }
     const r = await runDoctor(cfg, { homeDir: homeDir() });
     console.log(args.json ? JSON.stringify(r, null, 1) : renderDoctor(r)); process.exitCode = r.ok ? 0 : 1; break;
+  }
+  case 'hashgate-pass': {
+    const file = args.config || configPath();
+    const loaded = loadConfig(file);
+    const port = args['hashgate-port'] !== undefined
+      ? parsePortOpt(args['hashgate-port'], '--hashgate-port')
+      : (loaded.hashgatePort ?? DEFAULT_HASHGATE_PORT);
+    const allowedOrigins = args['hashgate-origin'] !== undefined
+      ? String(args['hashgate-origin']).split(',').map((x) => x.trim()).filter(Boolean)
+      : (loaded.hashgateOrigins || []);
+    let pass;
+    try {
+      pass = new HashGatePassServer({
+        host: '127.0.0.1',
+        port,
+        pairingToken: args['hashgate-token'] ?? loaded.hashgateToken,
+        allowedOrigins,
+        stateFile: hashgatePassPath(),
+      });
+      await pass.listen();
+    } catch (e) {
+      if (e?.code === 'EADDRINUSE') {
+        console.error(`Port ${port} is already in use: pass --hashgate-port <n>.`);
+        process.exit(2);
+      }
+      console.error(`Failed to start HashGate Hardware Pass: ${printable(e?.message || String(e))}`);
+      process.exit(2);
+    }
+    console.log(`Hartii Miner ${VERSION} HashGate Hardware Pass listening on ${pass.url} (loopback only, pairing required)`);
+    console.log(`  Pairing token:    ${pass.pairingToken}`);
+    console.log(`  Approved origins: ${pass.approvedOrigins.size ? [...pass.approvedOrigins].join(', ') : '(none yet — pair via POST /pair)'}`);
+    let closing = false;
+    const quitPass = async (why) => {
+      if (closing) return;
+      closing = true;
+      console.log(`\nstopping HashGate Hardware Pass (${why})`);
+      await pass.close();
+      process.exit(0);
+    };
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
+      process.on(sig, () => quitPass(sig === 'SIGINT' ? 'Ctrl+C' : sig));
+    }
+    break;
   }
   case 'test': { const r = await selftest(); process.exit(r.ok ? 0 : 1); break; }
   default: console.log(USAGE); process.exit(cmd ? 2 : 0);

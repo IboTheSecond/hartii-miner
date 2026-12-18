@@ -9,7 +9,7 @@ Open source (MIT), zero dependencies, Node 20+. Since 0.4.0 it can also run as a
 | GPU (KawPoW) | 3335 | Quai workshares and blocks. No merge coin exists for KawPoW |
 | CPU (`--cpu-threads`) | local | Only proves the pool works. A CPU will not meet a real target |
 
-> **Safe defaults (v0.9.0):** Fresh configs start in **`dryRun: true`** and **`hathor: false`** (Quai-only) with **0% operator fee** in solo mode (100% of your Quai goes to your own Cyprus-1 address). Optional pool mode defaults to a **1% operator fee** (`--pool-fee 0..5`). Experimental Hathor merged mining stays OFF until you opt in with `--hathor` (because no Quai mainnet block carrying the Hathor commitment has been proven on-chain yet).
+> **Safe defaults (v0.10.0):** Fresh configs start in **`dryRun: true`** and **`hathor: false`** (Quai-only) with **0% operator fee** in solo mode (100% of your Quai goes to your own Cyprus-1 address). Optional pool mode defaults to a **1% operator fee** (`--pool-fee 0..5`). Experimental Hathor merged mining stays OFF until you opt in with `--hathor` (because no Quai mainnet block carrying the Hathor commitment has been proven on-chain yet). Opt-in **HashGate Hardware Pass** (`--hashgate-pass`) binds strictly to `127.0.0.1:8402` with pairing-token authentication and zero wildcard CORS.
 
 ## Quick start (see also [QUICKSTART.md](QUICKSTART.md))
 
@@ -233,6 +233,22 @@ node scripts/quai-payouts.mjs          # who is owed what (read-only); add --csv
   (4) only then take outside miners.
 
 Config keys (all optional unless noted): `mode` (`solo` | `pool`), `poolAddress` (pool, required), `poolFeePercent`, `pplnsWindowWorkshares`, `dataDir`, `statusHost` / `statusPort`, `cleanJobsOn` (`donor` = the solo default, `quairoot`, `height` = the pool default), `minJobIntervalMs`, `staleGraceMs` (pool: 10 s), `maxJobHeightLag` (2), `banInvalidShares`, and the existing `allow` / `limits`. For an own Quai node, put it first in `quaiRpc` and set `quaiWs`.
+
+## HashGate Hardware Pass (`--hashgate-pass`) & Scrypt Stratum (`:3334`)
+
+`hartii-miner` v0.10.0 adds an opt-in loopback **HashGate Hardware Pass** daemon (`127.0.0.1:8402`) and verifies full Stratum compatibility with HashGate gateways (`--stratum tcp://127.0.0.1:3334`):
+
+```bash
+# Run alongside the local Quai Stratum pool:
+node src/cli.mjs start --hashgate-pass
+
+# Or run standalone without the Stratum pool:
+node src/cli.mjs hashgate-pass --hashgate-port 8402
+```
+
+- **Endpoints:** `POST /pair`, `GET /status`, `POST /solve` (`quai/scrypt-v1` via Node `crypto.scryptSync(N=1024,r=1,p=1)` and `quai/sha256d-v1`).
+- **Security:** strictly bound to loopback (`127.0.0.1` / `::1` / `localhost`), DNS-rebinding `Host` header check, strict HTTPS/loopback `Origin` allowlist, ZERO wildcard CORS (`Access-Control-Allow-Origin: *` is never emitted), constant-time pairing token validation with brute-force rate limiting, origin-scoped HMAC grants, single-flight solve lock, per-origin/global hash & solve rate budgets, per-solve iteration caps, and hard solve timeouts.
+- **Scrypt Stratum `:3334`:** a HashGate gateway pointed at `--stratum tcp://127.0.0.1:3334` receives live Quai Scrypt templates (`mining.notify`, 4-byte `extraNonce1`) and submits solved visitor PoW shares directly via `mining.submit`.
 
 ## Other merge-mined coins (researched, not added)
 

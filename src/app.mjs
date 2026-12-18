@@ -24,6 +24,7 @@ import { checkHathorAddress } from './hathor/address.mjs';
 import { PriceFeed, estimateEarnings, fetchWorkshareReward } from './earnings.mjs';
 import { isLoopback, printable, assertSafeEndpoints } from './security.mjs';
 import { buildKawJob, kawBlockHex } from './kawpow/jobs.mjs';
+import { HashGatePassServer, DEFAULT_HASHGATE_PORT } from './hashgate-pass.mjs';
 
 const lane = () => ({ templates: 0, lastTemplateAt: 0, height: null, hits: 0, submitted: 0, accepted: 0, rejected: 0, errors: 0, last: 'nothing submitted yet', target: null });
 
@@ -75,6 +76,16 @@ export class MinerApp extends EventEmitter {
     this.pool = pool ? new PoolAccounting({ dir: this.cfg.dataDir ?? homeDir(), feePercent: this.cfg.poolFeePercent ?? POOL_FEE_PERCENT, windowWorkshares: this.cfg.pplnsWindowWorkshares, poolAddress: this.cfg.quaiAddress, ledgerOpts: this.cfg.ledgerOpts }) : null;
     const sp = this.cfg.statusPort === undefined ? (pool ? 3380 : null) : this.cfg.statusPort;
     this.status = sp != null && sp !== false ? new StatusServer({ host: this.cfg.statusHost, port: sp, getSnapshot: () => this.snapshot(), version: VERSION }) : null;
+    this.hashgatePass = this.cfg.hashgatePass
+      ? new HashGatePassServer({
+        host: '127.0.0.1',
+        port: this.cfg.hashgatePort ?? DEFAULT_HASHGATE_PORT,
+        pairingToken: this.cfg.hashgateToken,
+        allowedOrigins: this.cfg.hashgateOrigins || [],
+        stateFile: this.cfg.hashgatePassFile ?? null,
+        ...(typeof this.cfg.hashgatePass === 'object' ? this.cfg.hashgatePass : {}),
+      })
+      : null;
     this.kaw = this.cfg.kawpow ? new KawServer({ host: this.cfg.host, port: this.cfg.port === 0 ? 0 : this.cfg.kawpowPort, startDifficulty: this.cfg.kawpowStartDifficulty, staleGraceMs: this.cfg.staleGraceMs, limits }) : null;
     this.lanes = { quai: lane(), quaiScrypt: lane(), quaiKawpow: lane(), hathor: lane() };
     this.tpl = { sha: null, scrypt: null, kawpow: null, hathor: null }; this.jobSeq = 0; this.logs = []; this.timers = []; this.stopped = false; this.started = Date.now();
@@ -142,6 +153,7 @@ export class MinerApp extends EventEmitter {
     try {
       await this.sha.listen(); if (this.scrypt) await this.scrypt.listen(); if (this.kaw) await this.kaw.listen();
       if (this.status) { await this.status.listen(); this.log(`status page http://${this.cfg.statusHost}:${this.status.port}/ (read-only)`); }
+      if (this.hashgatePass) { await this.hashgatePass.listen(); this.log(`hashgate hardware pass ${this.hashgatePass.url} (loopback only, pairing required)`); }
     } catch (e) {
       await this.stop().catch(() => {});
       throw e;
@@ -187,6 +199,7 @@ export class MinerApp extends EventEmitter {
     if (this.scrypt) await this.scrypt.close();
     if (this.kaw) await this.kaw.close();
     await this.status?.close();
+    await this.hashgatePass?.close();
     if (this.inFlightSubmits.size) await Promise.allSettled([...this.inFlightSubmits]);
     this.notifier.close();
     this.pool?.close();
@@ -373,6 +386,7 @@ export class MinerApp extends EventEmitter {
     snap.hathorPayout = this.cfg.hathorPayout;
     snap.version = VERSION; snap.mode = this.mode; snap.pool = this.pool?.snapshot() ?? null; snap.rpc = this.quai.up?.health?.() ?? null; snap.submissions = this.proofs.entries.slice(-20);
     snap.lmt = this.lmt.summary(sessionsAll, this.lanes?.quai?.height ?? 0);
+    snap.hashgatePass = this.hashgatePass ? this.hashgatePass.publicSummary() : null;
     snap.earnings = estimateEarnings(snap, { quaiEur: px?.quaiEur ?? null, htrEur: px?.htrEur ?? null, workshareReward: this.workshareReward, hathorSharePct: this.cfg.hathorPayout === 'own' ? 100 : HATHOR_MINER_SHARE_PERCENT });
     return snap;
   }

@@ -8,6 +8,7 @@ export const configPath = () => join(homeDir(), 'config.json');
 export const proofsPath = () => join(homeDir(), 'proofs.jsonl');
 export const guardPath = () => join(homeDir(), 'guard.json');
 export const statusPath = () => join(homeDir(), 'status.json');
+export const hashgatePassPath = () => join(homeDir(), 'hashgate-pass.json');
 
 export const EXAMPLE_CONFIG = {
   quaiAddress: '', // YOUR Cyprus-1 address (0x00...). Empty on purpose: the miner refuses to start until you set it, so nothing mines to someone else's address by default

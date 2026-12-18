@@ -43,6 +43,8 @@ export const DEFAULTS = {
   quaiWs: null,
   hathor: false,                // off by default until a real mainnet acceptance proves zero leak; opt in with --hathor or hathor: true
   scrypt: true,
+  hashgatePass: false,          // opt-in HashGate local Hardware Pass bridge on 127.0.0.1:8402
+  hashgatePort: 8402,
 };
 
 /** On-chain attribution tag in the Hathor block `data` field (max 100 bytes, BLOCK_DATA_MAX_SIZE): 'hm1' + 20-byte Quai address. */

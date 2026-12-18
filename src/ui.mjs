@@ -67,6 +67,9 @@ export function renderTable(s, { balance } = {}) {
         : `  worker ${pad(w.worker, 14)} asked lock ${w.lockMonths}m: NOT applied (this pool's work is lock ${s.lmt.appliedLockByte ?? 0}; a lock needs your own go-quai node, config nodeLockByte)`);
     }
   }
+  if (s.hashgatePass?.enabled) {
+    out.push(`HashGate Pass: ${printable(s.hashgatePass.url)} (${s.hashgatePass.pairedOriginsCount} paired origins, ${s.hashgatePass.totalSolved} solves, ${s.hashgatePass.totalHashes} hashes)`);
+  }
   if (s.logs?.length) { out.push(''); out.push(...s.logs.map((l) => printable(l))); }
   return out.join('\n');
 }

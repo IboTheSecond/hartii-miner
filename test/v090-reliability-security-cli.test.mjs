@@ -411,16 +411,16 @@ test('CLI UX & guards: --flag=value, start --help, unknown flags, NaN numeric gu
   assert.equal(docBadAllow.checks.find((c) => /allowlist/i.test(c.name))?.status, 'fail');
 });
 
-test('v0.9.0 version & docs fence: package.json, VERSION, CHANGELOG head, Windows GNU native-sha docs, and clean miner.mjs defaults agree', () => {
+test('v0.9.0+ version & docs fence: package.json, VERSION, CHANGELOG head, Windows GNU native-sha docs, and clean miner.mjs defaults agree', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
   const readme = readFileSync(join(root, 'README.md'), 'utf8');
   const quickstart = readFileSync(join(root, 'QUICKSTART.md'), 'utf8');
   const minerSrc = readFileSync(join(root, 'src/miner.mjs'), 'utf8');
 
-  assert.equal(pkg.version, '0.9.0');
-  assert.equal(VERSION, '0.9.0');
-  assert.match(changelog, /^# Changelog\s+## 0\.9\.0 \(2026-12-18\)/);
+  assert.equal(pkg.version, VERSION);
+  assert.match(changelog, new RegExp(`^# Changelog\\s+## ${pkg.version.replaceAll('.', '\\.')} \\(`));
+  assert.match(changelog, /## 0\.9\.0 \(2026-12-18\)/);
   assert.match(readme, /stable-x86_64-pc-windows-gnu/);
   assert.match(quickstart, /stable-x86_64-pc-windows-gnu/);
   assert.match(quickstart, /status valid/);

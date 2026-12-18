@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0 (2026-12-18)
+
+- HashGate Hardware Pass (`src/hashgate-pass.mjs`, `src/app.mjs`, `src/cli.mjs`, `src/ui.mjs`, `src/status-server.mjs`): added opt-in `--hashgate-pass` (and standalone `hartii-miner hashgate-pass`) running a zero-dependency loopback Hardware Pass daemon on `127.0.0.1:8402` (`--hashgate-port`, `--hashgate-token`, `--hashgate-origin`), implementing `POST /pair`, `GET /status`, and `POST /solve` for `quai/scrypt-v1` (Node `crypto.scryptSync`, `N=1024,r=1,p=1`) and `quai/sha256d-v1`.
+- Hardware Pass security guardrails: strict loopback-only bind (`127.0.0.1` / `::1` / `localhost`), DNS-rebinding `Host` header check, strict HTTPS/loopback `Origin` allowlist, ZERO wildcard CORS (`Access-Control-Allow-Origin: *` never emitted), constant-time pairing token validation with brute-force rate limiting, origin-scoped HMAC grants, single-flight solve lock, per-origin and global rate/hash budgets, per-solve iteration caps, and hard solve timeouts. Runtime state is written to `~/.hartii-miner/hashgate-pass.json` (`0600`) and removed on exit; pairing tokens are never logged or leaked in `status.json`.
+- HashGate Scrypt Stratum `:3334` integration (`test/v0100-hashgate.test.mjs`): verified end-to-end compatibility for HashGate-style Scrypt Stratum clients (`mining.subscribe`, `mining.authorize`, `mining.set_difficulty`, `mining.notify`, `mining.submit`) solving live `:3334` jobs through the Hardware Pass bridge and forwarding qualifying candidates to `quai_submitScryptBlock`.
+
 ## 0.9.0 (2026-12-18)
 
 - Pool DoS & O(n) PPLNS startup (`src/pool/server.mjs`, `src/pool/accounting.mjs`, `src/pool/ledger.mjs`, `src/pool/lmt.mjs`): enforced `minDifficulty` floor on fixed `d=` passwords in pool mode, on Scrypt, and for non-loopback connections (blocking `d=1e-6` zero-work share floods), bounded `LmtTrancheBook` size, and replaced `O(n^2)` PPLNS `Array.shift()` + full-file tail re-summing with `O(1)` head-pointer window trimming and 256 KiB reverse-chunked `readLedgerTail` (80k-share window startup drops from ~58 s to sub-second).
