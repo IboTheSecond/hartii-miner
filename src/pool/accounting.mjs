@@ -33,14 +33,20 @@ export class PoolAccounting {
     Object.assign(this, { dir, feePercent, windowWorkshares, poolAddress, now });
     this.sharesLog = new JsonlLedger(dir, 'shares', ledgerOpts);
     this.roundsLog = new JsonlLedger(dir, 'rounds', { ...ledgerOpts, syncMs: 0 });
-    this.window = []; this.windowWeight = 0;
+    this.window = []; this.windowHead = 0; this.windowWeight = 0;
     this.miners = new Map(); // key -> { address, shares, weight, rejected, lastShare }
     this.roundHashes = new Set(); this.recentRounds = []; this.roundCount = 0; this.skippedLines = 0;
     this.#load();
   }
 
+  get windowSize() { return this.window.length - this.windowHead; }
+
   #load() {
-    const tail = readLedgerTail(this.dir, 'shares', (picked) => picked.reduce((a, r) => a + (r.wt || 0), 0) < this.windowWorkshares);
+    let sum = 0;
+    const tail = readLedgerTail(this.dir, 'shares', (_picked, r) => {
+      if (r?.k === 'share') sum += r.wt || 0;
+      return sum < this.windowWorkshares;
+    });
     for (const r of tail) if (r.k === 'share') this.#push({ t: r.t, key: r.a.toLowerCase(), address: r.a, wt: r.wt });
     const { records, skipped } = readLedger(this.dir, 'rounds'); this.skippedLines = skipped;
     for (const r of records) if (r.k === 'round') { this.roundHashes.add(r.hash); this.roundCount++; this.recentRounds.push(r); if (this.recentRounds.length > 50) this.recentRounds.shift(); }
@@ -48,7 +54,14 @@ export class PoolAccounting {
 
   #push(s) {
     this.window.push(s); this.windowWeight += s.wt;
-    while (this.window.length > 1 && this.windowWeight - this.window[0].wt >= this.windowWorkshares) this.windowWeight -= this.window.shift().wt;
+    while (this.window.length - this.windowHead > 1 && this.windowWeight - this.window[this.windowHead].wt >= this.windowWorkshares) {
+      this.windowWeight -= this.window[this.windowHead].wt;
+      this.window[this.windowHead++] = null;
+    }
+    if (this.windowHead >= 4096 && this.windowHead * 2 >= this.window.length) {
+      this.window = this.window.slice(this.windowHead);
+      this.windowHead = 0;
+    }
   }
 
   /** Record an accepted pool share. weight in workshare equivalents (see top of file). */
@@ -67,12 +80,15 @@ export class PoolAccounting {
   /** Split of one reward event over the current window: { parts: {address: integer}, total: integer, shares, weight }. */
   split() {
     const parts = {}; let acc = 0, n = 0;
-    for (let i = this.window.length - 1; i >= 0 && acc < this.windowWorkshares; i--) {
+    for (let i = this.window.length - 1; i >= this.windowHead && acc < this.windowWorkshares; i--) {
       const s = this.window[i], take = Math.min(s.wt, this.windowWorkshares - acc);
       parts[s.address] = (parts[s.address] || 0) + take; acc += take; n++;
     }
     const out = {}; let total = 0;
     for (const [a, v] of Object.entries(parts)) { const p = Math.round(v * PART_SCALE); if (p > 0) { out[a] = p; total += p; } }
+    if (total === 0 && acc > 0) {
+      for (const [a, v] of Object.entries(parts)) { const p = Math.round((v / acc) * PART_SCALE); if (p > 0) { out[a] = p; total += p; } }
+    }
     return { parts: out, total, shares: n, weight: acc };
   }
 
@@ -92,7 +108,7 @@ export class PoolAccounting {
   snapshot() {
     const sp = this.split();
     const window = Object.entries(sp.parts).map(([address, p]) => ({ address, pct: +(p / sp.total * 100).toFixed(3) })).sort((a, b) => b.pct - a.pct);
-    return { feePercent: this.feePercent, windowWorkshares: this.windowWorkshares, windowWeight: +this.windowWeight.toFixed(6), windowShares: this.window.length, window,
+    return { feePercent: this.feePercent, windowWorkshares: this.windowWorkshares, windowWeight: +this.windowWeight.toFixed(6), windowShares: this.windowSize, window,
       miners: [...this.miners.values()].map((m) => ({ ...m, weight: +m.weight.toFixed(6) })), rounds: this.roundCount, recentRounds: this.recentRounds.slice(-10).map(({ id, t, lane, hash, status, height, windowShares }) => ({ id, t, lane, hash, status, height, windowShares })) };
   }
 

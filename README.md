@@ -9,7 +9,7 @@ Open source (MIT), zero dependencies, Node 20+. Since 0.4.0 it can also run as a
 | GPU (KawPoW) | 3335 | Quai workshares and blocks. No merge coin exists for KawPoW |
 | CPU (`--cpu-threads`) | local | Only proves the pool works. A CPU will not meet a real target |
 
-> **Safe defaults (v0.8.0):** Fresh configs start in **`dryRun: true`** and **`hathor: false`** (Quai-only) with **0% operator fee** in solo mode (100% of your Quai goes to your own Cyprus-1 address). Optional pool mode defaults to a **1% operator fee** (`--pool-fee 0..5`). Experimental Hathor merged mining stays OFF until you opt in with `--hathor` (because no Quai mainnet block carrying the Hathor commitment has been proven on-chain yet).
+> **Safe defaults (v0.9.0):** Fresh configs start in **`dryRun: true`** and **`hathor: false`** (Quai-only) with **0% operator fee** in solo mode (100% of your Quai goes to your own Cyprus-1 address). Optional pool mode defaults to a **1% operator fee** (`--pool-fee 0..5`). Experimental Hathor merged mining stays OFF until you opt in with `--hathor` (because no Quai mainnet block carrying the Hathor commitment has been proven on-chain yet).
 
 ## Quick start (see also [QUICKSTART.md](QUICKSTART.md))
 
@@ -62,7 +62,7 @@ Be straight about what this is: **there is no merge coin for KawPoW**, a GPU ear
 
 ## CPU lane (off by default)
 
-`--cpu-threads 4` or `--cpu-threads auto` (every core) starts the bundled miner against your own pool. When `native-sha` is compiled (`cargo build --manifest-path native-sha/Cargo.toml --release`, zero crates, or downloaded from Releases), `src/sha256d-worker.mjs` automatically spawns the persistent `hartii-sha worker` engine (register-resident hardware Intel/AMD `SHA-NI` `SHA256RNDS2/MSG1/MSG2`, falling back to 8-way `AVX2` vertical SIMD, then scalar) — roughly 35x faster than pure JS; if unbuilt, it falls back seamlessly to the pure-JS midstate scanner (`src/lib/sha256d-fast.mjs`, ~4-5x faster than `node:crypto`). Honest expectation: even with hardware SHA-NI (~12+ MH/s per efficiency core, ~100-300 MH/s across a desktop CPU), a real Quai SHA-256 workshare target needs tens of TH, so the CPU lane is for verifying your pool and Stratum pipeline locally — use `hartii-randomx` (`hartii-hub`) to earn real revenue on a CPU.
+`--cpu-threads 4` or `--cpu-threads auto` (every core) starts the bundled miner against your own pool. When `native-sha` is compiled (`cargo build --manifest-path native-sha/Cargo.toml --release` on Linux, or `cd native-sha && cargo +stable-x86_64-pc-windows-gnu build --release` on Windows without MSVC Visual Studio Build Tools — zero external crates — or pointed to via `HARTII_SHA_BIN`), `src/sha256d-worker.mjs` automatically spawns the persistent `hartii-sha worker` engine (register-resident hardware Intel/AMD `SHA-NI` `SHA256RNDS2/MSG1/MSG2`, falling back to 8-way `AVX2` vertical SIMD, then scalar); if unbuilt, it falls back seamlessly to the pure-JS midstate scanner (`src/lib/sha256d-fast.mjs`, ~4-5x faster than `node:crypto`). Run `node src/cli.mjs doctor` and `hartii-sha bench` to measure your CPU's exact rate. Honest expectation: even with hardware SHA-NI, a real Quai SHA-256 workshare target needs ~1.3e17 hashes, so the CPU lane is for verifying your pool and Stratum pipeline locally — use `hartii-randomx` (`hartii-hub`) to earn real revenue on a CPU.
 
 ## What the 10% Hathor share means
 

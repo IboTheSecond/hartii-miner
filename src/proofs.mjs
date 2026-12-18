@@ -1,6 +1,7 @@
 // proofs.jsonl: one line per real network event (node answers to real submits). Never written for dry runs, never invented.
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { printable } from './security.mjs';
 
 export const QUAI_STATUS = { 0: 'sub', 1: 'valid', 2: 'block' }; // go-quai types.Sub / Valid / Block, returned by quai_submit*Block
 
@@ -11,15 +12,15 @@ export const hathorLink = (hash) => `https://explorer.hathor.network/transaction
 /** Format a proof entry as a single copy-pasteable verification line: `lane | hash | status | url`. */
 export function formatProofLine(e) {
   if (!e || typeof e !== 'object') return '';
-  const lane = e.lane || e.kind || 'unknown';
-  const hash = e.hash || '-';
-  const status = e.outcome === 'accepted'
+  const lane = printable(e.lane || e.kind || 'unknown');
+  const hash = printable(e.hash || '-');
+  const status = printable(e.outcome === 'accepted'
     ? (e.statusName || (e.status != null ? QUAI_STATUS[e.status] : null) || 'accepted')
-    : (e.outcome || e.kind || 'event');
-  const url = Array.isArray(e.links) && e.links[0]
+    : (e.outcome || e.kind || 'event'));
+  const rawUrl = Array.isArray(e.links) && e.links[0]
     ? e.links[0]
     : (lane === 'hathor' && e.hash ? hathorLink(e.hash) : (e.hash ? `https://quaiscan.io/block/${e.hash}` : '-'));
-  return `${lane} | ${hash} | ${status} | ${url}`;
+  return `${lane} | ${hash} | ${status} | ${printable(rawUrl)}`;
 }
 
 /** Read up to `limit` most recent parsed entries from proofs.jsonl. */

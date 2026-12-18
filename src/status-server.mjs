@@ -2,6 +2,7 @@
 // no POST, no admin routes, no way to reach the ledgers or the stratum ports from it. Bound to 127.0.0.1 by default.
 // When bound to loopback, requests whose Host header is not a loopback name are refused (DNS-rebinding guard).
 import http from 'node:http';
+import { isLoopback } from './security.mjs';
 
 const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hartii Miner status</title><link rel="stylesheet" href="/app.css"></head>
 <body><h1>Hartii Miner <span id="ver"></span> <small id="mode"></small></h1><p id="meta"></p>
@@ -30,13 +31,14 @@ fill('#rpc',(s.rpc||[]).map(r=>[r.url,r.preferred?'yes':'',r.fails]));
 }catch(e){$('#meta').textContent='status unavailable: '+e.message}}
 tick();setInterval(tick,3000);`;
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
-const hostName = (h) => String(h || '').replace(/:\d+$/, '').toLowerCase();
+const hostName = (h) => String(h || '').replace(/^\[|\]$/g, '').replace(/:\d+$/, '').toLowerCase();
+const isLoopbackHostHeader = (h) => { const n = hostName(h); return n === 'localhost' || n === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(n); };
 
 export function formatPrometheus(s) {
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const sh = s?.shares || {};
-  return [
+  const now = Number(s?.at) || Date.now();
+  const lines = [
     '# TYPE hartii_miner_uptime_seconds gauge',
     `hartii_miner_uptime_seconds ${num(s?.uptimeSec)}`,
     '# TYPE hartii_miner_hashrate_hs gauge',
@@ -53,26 +55,65 @@ export function formatPrometheus(s) {
     `hartii_miner_workers_active ${Array.isArray(s?.workers) ? s.workers.length : 0}`,
     '# TYPE hartii_miner_lmt_locked_workers gauge',
     `hartii_miner_lmt_locked_workers ${num(s?.lmt?.activeLockedWorkers)}`,
-    '',
-  ].join('\n');
+  ];
+  if (s?.lanes) {
+    lines.push('# TYPE hartii_miner_template_age_seconds gauge');
+    for (const [key, label] of [['quai', 'sha256'], ['quaiScrypt', 'scrypt'], ['quaiKawpow', 'kawpow']]) {
+      const last = Number(s.lanes[key]?.lastTemplateAt) || 0;
+      if (last > 0) lines.push(`hartii_miner_template_age_seconds{lane="${label}"} ${Math.max(0, Math.round((now - last) / 1000))}`);
+    }
+    lines.push('# TYPE hartii_miner_rpc_errors_total counter');
+    for (const [key, label] of [['quai', 'sha256'], ['quaiScrypt', 'scrypt'], ['quaiKawpow', 'kawpow']]) {
+      if (s.lanes[key]) lines.push(`hartii_miner_rpc_errors_total{lane="${label}"} ${num(s.lanes[key].errors)}`);
+    }
+  }
+  lines.push('');
+  return lines.join('\n');
 }
 
 export class StatusServer {
-  constructor({ host = '127.0.0.1', port = 3380, getSnapshot, version = '' } = {}) { Object.assign(this, { host, port, getSnapshot, version }); this.server = null; }
+  constructor({ host = '127.0.0.1', port = 3380, maxTemplateAgeMs = 30_000, getSnapshot, version = '' } = {}) {
+    Object.assign(this, { host, port, maxTemplateAgeMs, getSnapshot, version });
+    this.server = null;
+  }
+
+  #healthCheck() {
+    let s = null;
+    try { s = this.getSnapshot?.() ?? null; } catch { return { ok: false, body: 'snapshot failed\n' }; }
+    if (!s?.lanes?.quai) return { ok: true, body: 'ok\n' };
+    const now = Number(s.at) || Date.now();
+    const q = s.lanes.quai;
+    const last = Number(q.lastTemplateAt) || 0;
+    if (last > 0) {
+      const ageMs = now - last;
+      if (ageMs > this.maxTemplateAgeMs) {
+        return { ok: false, body: `stale: quai sha template is ${Math.round(ageMs / 1000)}s old (max ${Math.round(this.maxTemplateAgeMs / 1000)}s)\n` };
+      }
+      return { ok: true, body: 'ok\n' };
+    }
+    if ((Number(q.errors) || 0) > 0 || (Number(s.uptimeSec) || 0) * 1000 > this.maxTemplateAgeMs) {
+      return { ok: false, body: `stale: no quai sha template received (rpc errors: ${Number(q.errors) || 0})\n` };
+    }
+    return { ok: true, body: 'ok\n' };
+  }
 
   #handle(req, res) {
     const headers = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
       'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
     const send = (code, type, body) => { res.writeHead(code, { ...headers, 'content-type': type }); res.end(req.method === 'HEAD' ? undefined : body); };
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'read-only');
-    if (['127.0.0.1', '::1', 'localhost'].includes(this.host) && !LOOPBACK_HOSTS.has(hostName(req.headers.host))) return send(403, 'text/plain', 'forbidden host');
+    if (isLoopback(this.host) && !isLoopbackHostHeader(req.headers.host)) return send(403, 'text/plain', 'forbidden host');
     const path = (req.url || '/').split('?')[0];
     if (path === '/') return send(200, 'text/html; charset=utf-8', HTML);
     if (path === '/app.js') return send(200, 'text/javascript; charset=utf-8', JS);
     if (path === '/app.css') return send(200, 'text/css; charset=utf-8', CSS);
     if (path === '/api/status') { try { return send(200, 'application/json', JSON.stringify(this.getSnapshot())); } catch (e) { return send(500, 'text/plain', 'snapshot failed'); } }
     if (path === '/metrics') { try { return send(200, 'text/plain; version=0.0.4; charset=utf-8', formatPrometheus(this.getSnapshot())); } catch (e) { return send(500, 'text/plain', 'metrics failed'); } }
-    if (path === '/health') return send(200, 'text/plain; charset=utf-8', 'ok\n');
+    if (path === '/health/live') return send(200, 'text/plain; charset=utf-8', 'ok\n');
+    if (path === '/health') {
+      const h = this.#healthCheck();
+      return send(h.ok ? 200 : 503, 'text/plain; charset=utf-8', h.body);
+    }
     return send(404, 'text/plain', 'not found');
   }
 

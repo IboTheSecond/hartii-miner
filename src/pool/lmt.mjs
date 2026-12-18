@@ -106,19 +106,27 @@ export class LmtTrancheBook {
    * go-quai node started with --node.coinbase-lockup N (config nodeLockByte). A worker asking for lock=3 on lock-0
    * work gets NO bonus; the book records the request but never counts a bonus that is not applied.
    */
-  constructor({ deskAddress = null, epochBlocks = DEFAULT_EPOCH_BLOCKS, appliedLockByte = 0 } = {}) {
+  constructor({ deskAddress = null, epochBlocks = DEFAULT_EPOCH_BLOCKS, appliedLockByte = 0, maxTranches = 4096, contractLayout = null } = {}) {
     this.appliedLockByte = Number(appliedLockByte) || 0;
     this.deskAddress = deskAddress;
+    this.contractLayout = contractLayout == null ? Boolean(deskAddress) : Boolean(contractLayout);
     this.epochBlocks = Math.max(1, Number(epochBlocks) || DEFAULT_EPOCH_BLOCKS);
+    this.maxTranches = Math.max(1, Math.floor(Number(maxTranches) || 4096));
     this.tranches = new Map(); // key: `${miner}|${lockByte}|${epoch}`
   }
 
   recordWork({ miner, lockByte = 0, autoSellFloorBps = 0, height = 0, diff = 0, baseRewardWei = 0n, quaiAccepted = false }) {
     if (!miner || lockByte < 1 || lockByte > 3) return null;
+    const opts = { contractLayout: this.contractLayout };
     const epoch = epochForBlock(height, this.epochBlocks);
     const key = `${miner}|${lockByte}|${epoch}`;
     let entry = this.tranches.get(key);
     if (!entry) {
+      while (this.tranches.size >= this.maxTranches) {
+        const oldest = this.tranches.keys().next().value;
+        if (oldest === undefined) break;
+        this.tranches.delete(oldest);
+      }
       entry = {
         id: key,
         miner,
@@ -127,8 +135,8 @@ export class LmtTrancheBook {
         lockDays: lockDays(lockByte),
         mintHeight: Number(height) || 0,
         bonusApplies: lockByte === this.appliedLockByte,
-        bonusBps: lockByte === this.appliedLockByte ? lockBonusBps(lockByte, height) : 0,
-        requestedBonusBps: lockBonusBps(lockByte, height),
+        bonusBps: lockByte === this.appliedLockByte ? lockBonusBps(lockByte, height, opts) : 0,
+        requestedBonusBps: lockBonusBps(lockByte, height, opts),
         epoch,
         autoSellFloorBps,
         shares: 0,
@@ -136,7 +144,7 @@ export class LmtTrancheBook {
         networkHits: 0,
         estimatedBaseWei: 0n,
         estimatedFaceWei: 0n,
-        breakEvenDiscountBps: lockByte === this.appliedLockByte ? breakEvenDiscountBps(lockByte, height) : 0,
+        breakEvenDiscountBps: lockByte === this.appliedLockByte ? breakEvenDiscountBps(lockByte, height, opts) : 0,
         floorCashWei: 0n,
         deskAddress: this.deskAddress,
         updatedAt: Date.now(),
@@ -149,7 +157,7 @@ export class LmtTrancheBook {
     if (autoSellFloorBps > 0) entry.autoSellFloorBps = autoSellFloorBps;
     if (baseRewardWei > 0n) {
       entry.estimatedBaseWei += BigInt(baseRewardWei);
-      entry.estimatedFaceWei = entry.bonusApplies ? lockedFaceWei(entry.estimatedBaseWei, lockByte, entry.mintHeight) : entry.estimatedBaseWei;
+      entry.estimatedFaceWei = entry.bonusApplies ? lockedFaceWei(entry.estimatedBaseWei, lockByte, entry.mintHeight, opts) : entry.estimatedBaseWei;
       entry.floorCashWei = discountPriceWei(entry.estimatedFaceWei, entry.autoSellFloorBps || 0);
     }
     entry.updatedAt = Date.now();
@@ -157,12 +165,13 @@ export class LmtTrancheBook {
   }
 
   summary(sessions = [], height = 0) {
+    const opts = { contractLayout: this.contractLayout };
     const lockedWorkers = [];
     for (const s of sessions) {
       if (s.authorized && (s.lockByte ?? 0) > 0) {
         const applies = s.lockByte === this.appliedLockByte;
-        const bonus = applies ? lockBonusBps(s.lockByte, height) : 0;
-        const be = applies ? breakEvenDiscountBps(s.lockByte, height) : 0;
+        const bonus = applies ? lockBonusBps(s.lockByte, height, opts) : 0;
+        const be = applies ? breakEvenDiscountBps(s.lockByte, height, opts) : 0;
         lockedWorkers.push({
           worker: s.worker,
           address: s.address,
@@ -171,7 +180,7 @@ export class LmtTrancheBook {
           lockDays: lockDays(s.lockByte),
           bonusApplies: applies,
           bonusBps: bonus,
-          requestedBonusBps: lockBonusBps(s.lockByte, height),
+          requestedBonusBps: lockBonusBps(s.lockByte, height, opts),
           autoSellFloorBps: s.autoSellFloorBps ?? 0,
           breakEvenDiscountBps: be,
           profitableInstant: applies && (s.autoSellFloorBps ?? 0) <= be,
@@ -186,6 +195,7 @@ export class LmtTrancheBook {
     }));
     return {
       enabled: true,
+      layout: this.contractLayout ? 'desk' : 'plain',
       appliedLockByte: this.appliedLockByte,
       deskAddress: this.deskAddress,
       epochBlocks: this.epochBlocks,

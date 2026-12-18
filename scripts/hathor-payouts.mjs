@@ -11,13 +11,28 @@ import { parseTag } from '../src/hathor/client.mjs';
 const getJson = async (f, url) => { const r = await f(url, { signal: AbortSignal.timeout(10_000) }); if (!r.ok) throw new Error(`${url} -> HTTP ${r.status}`); return r.json(); };
 
 export async function listBlocks({ address, explorer, node, fetchImpl, since = 0, pages = 20 }) {
+  const nodes = [].concat(node).map((u) => String(u || '').replace(/\/$/, '')).filter(Boolean);
+  if (!nodes.length) throw new Error('no Hathor node URL configured');
+  const fetchTx = async (txId) => {
+    let lastErr;
+    for (const base of nodes) {
+      try {
+        const res = await getJson(fetchImpl, `${base}/transaction?id=${txId}`);
+        if (res?.tx) return res.tx;
+        lastErr = new Error(`${base}/transaction?id=${txId} returned no tx`);
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr;
+  };
   const out = []; let cursor = '';
   for (let p = 0; p < pages; p++) {
     const h = await getJson(fetchImpl, `${explorer}/address/history?address=${address}&token=00&limit=50${cursor}`);
     for (const e of h.history) {
       if (e.timestamp < since) return out;
       if (e.version !== 3) continue; // merge-mined blocks only
-      const tx = (await getJson(fetchImpl, `${node}/transaction?id=${e.tx_id}`)).tx;
+      const tx = await fetchTx(e.tx_id);
       const mine = (tx.outputs || []).filter((o) => o.decoded?.address === address && o.token_data === 0).reduce((a, o) => a + o.value, 0);
       if (!mine) continue;
       out.push({ id: e.tx_id, timestamp: e.timestamp, htr: mine / 100, tag: parseTag(Buffer.from(tx.data || '', 'base64')) });

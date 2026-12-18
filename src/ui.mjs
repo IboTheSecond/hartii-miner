@@ -12,16 +12,16 @@ const pad = (s, n) => String(s).padEnd(n).slice(0, n);
 
 /** Pool mode: PPLNS window, rounds, worker stats. */
 export function renderPool(s) {
-  const out = [`Hartii Miner ${s.version || ''} ${s.mode} mode   uptime ${s.uptimeSec}s   coinbase ${s.quaiAddress}`, ''];
+  const out = [`Hartii Miner ${printable(s.version || '')} ${printable(s.mode)} mode   uptime ${s.uptimeSec}s   coinbase ${printable(s.quaiAddress)}`, ''];
   out.push(`${pad('WORKER', 14)}${pad('ADDRESS', 14)}${pad('1m', 11)}${pad('15m', 11)}${pad('DIFF', 9)}${pad('SH/MIN', 8)}${pad('TF', 7)}${pad('OK', 7)}${pad('STALE', 7)}${pad('BAD', 6)}LAST`);
   if (!s.workers.length) out.push('(no workers connected)');
-  for (const w of s.workers) out.push(`${pad(printable(w.worker), 14)}${pad((w.address || '').slice(0, 10) + '..', 14)}${pad(fmtHash(w.hashrate1m), 11)}${pad(fmtHash(w.hashrate15m), 11)}${pad(+w.diff.toPrecision(3), 9)}${pad(w.sharesPerMin, 8)}${pad(w.avgTimeFactor ?? '-', 7)}${pad(w.accepted, 7)}${pad(w.stale, 7)}${pad(w.invalid, 6)}${ago(w.lastShare, s.at)}`);
+  for (const w of s.workers) out.push(`${pad(printable(w.worker), 14)}${pad(printable(w.address || '').slice(0, 10) + '..', 14)}${pad(fmtHash(w.hashrate1m), 11)}${pad(fmtHash(w.hashrate15m), 11)}${pad(+w.diff.toPrecision(3), 9)}${pad(w.sharesPerMin, 8)}${pad(w.avgTimeFactor ?? '-', 7)}${pad(w.accepted, 7)}${pad(w.stale, 7)}${pad(w.invalid, 6)}${ago(w.lastShare, s.at)}`);
   const p = s.pool;
   if (!p) out.push('', 'Solo mode: no pool accounting.');
   else {
     out.push('', `PPLNS: window ${p.windowWorkshares} workshares (${p.windowShares} shares in memory), fee ${p.feePercent}%, rounds recorded ${p.rounds}`);
-    for (const x of p.window.slice(0, 10)) out.push(`  ${x.address}  ${x.pct}%`);
-    out.push('Recent rounds (node-accepted workshares):'); for (const r of p.recentRounds.slice(-5)) out.push(`  ${new Date(r.t).toISOString().slice(11, 19)} ${r.lane} ${r.status === 2 ? 'block' : 'workshare'} height ${r.height} ${r.hash}`);
+    for (const x of p.window.slice(0, 10)) out.push(`  ${printable(x.address)}  ${x.pct}%`);
+    out.push('Recent rounds (node-accepted workshares):'); for (const r of p.recentRounds.slice(-5)) out.push(`  ${new Date(r.t).toISOString().slice(11, 19)} ${printable(r.lane)} ${r.status === 2 ? 'block' : 'workshare'} height ${r.height} ${printable(r.hash)}`);
   }
   out.push('', 'TF = average share-age factor the node applies (1.00 = no discount; shares older than 3 s against the template signature lose up to 30%).');
   out.push(`Quai SHA: submitted ${s.lanes.quai.submitted}, accepted ${s.lanes.quai.accepted}, rejected ${s.lanes.quai.rejected}; ${printable(s.lanes.quai.last)}`);
@@ -31,12 +31,12 @@ export function renderPool(s) {
 /** Plain-text table of a MinerApp.snapshot(). */
 export function renderTable(s, { balance } = {}) {
   const now = s.at, L = s.lanes, out = [];
-  out.push(`Hartii Miner  uptime ${s.uptimeSec}s   Quai payout ${s.quaiAddress}`);
+  out.push(`Hartii Miner  uptime ${s.uptimeSec}s   Quai payout ${printable(s.quaiAddress)}`);
   out.push(`SHA-256 stratum :${s.ports.sha}   Scrypt stratum ${s.ports.scrypt ? ':' + s.ports.scrypt : 'off'}   KawPoW (GPU) ${s.ports.kawpow ? ':' + s.ports.kawpow : 'off'}   goal: ${s.goal ? `${s.networkAccepted}/${s.goal} accepted network submissions` : 'forever'}`);
   out.push('');
   out.push(`${pad('WORKER', 16)}${pad('ALGO', 9)}${pad('HASHRATE', 12)}${pad('DIFF', 10)}${pad('ACCEPTED', 10)}${pad('REJECTED', 10)}LAST SHARE`);
   if (!s.workers.length) out.push('(no workers connected yet: point an ASIC at this machine, see README)');
-  for (const w of s.workers) out.push(`${pad(w.worker, 16)}${pad(w.algo, 9)}${pad(fmtHash(w.hashrate), 12)}${pad(+w.diff.toFixed(3), 10)}${pad(w.accepted, 10)}${pad(w.rejected, 10)}${ago(w.lastShare, now)}`);
+  for (const w of s.workers) out.push(`${pad(printable(w.worker), 16)}${pad(printable(w.algo), 9)}${pad(fmtHash(w.hashrate), 12)}${pad(+w.diff.toFixed(3), 10)}${pad(w.accepted, 10)}${pad(w.rejected, 10)}${ago(w.lastShare, now)}`);
   out.push(`${pad('TOTAL', 16)}${pad('', 9)}${pad(fmtHash(s.shaHashrate + s.scryptHashrate + (s.kawpowHashrate || 0)), 12)}${pad('', 10)}${pad(s.shares.accepted, 10)}${pad(s.shares.rejected, 10)}`);
   out.push('');
   const lane = (name, l, extra = '') => out.push(`${pad(name, 14)}height ${pad(l.height ?? '-', 9)}template ${pad(ago(l.lastTemplateAt, now), 10)}target hits ${pad(l.hits, 4)}submitted ${pad(l.submitted, 4)}accepted ${pad(l.accepted, 4)}rejected ${pad(l.rejected, 4)}${extra}`);
@@ -61,8 +61,9 @@ export function renderTable(s, { balance } = {}) {
     out.push('');
     out.push(`Liquid Mining Tranches (LMT / UnlockDesk): ${s.lmt.activeLockedWorkers} locked worker(s), ${s.lmt.trancheCount} epoch tranche(s)`);
     for (const w of s.lmt.lockedWorkers) {
+      const modeNote = s.lmt.layout === 'desk' ? 'fixed at mint' : 'at redeem';
       out.push(w.bonusApplies
-        ? `  worker ${pad(w.worker, 14)} lock ${w.lockMonths}m (~${w.lockDays} days, +${(w.bonusBps / 100).toFixed(2)}% fixed at mint)  break-even <= ${(w.breakEvenDiscountBps / 100).toFixed(2)}%  floor ${w.autoSellFloorBps ? `${(w.autoSellFloorBps / 100).toFixed(2)}%` : 'manual'}`
+        ? `  worker ${pad(w.worker, 14)} lock ${w.lockMonths}m (~${w.lockDays} days, +${(w.bonusBps / 100).toFixed(2)}% ${modeNote})  break-even <= ${(w.breakEvenDiscountBps / 100).toFixed(2)}%  floor ${w.autoSellFloorBps ? `${(w.autoSellFloorBps / 100).toFixed(2)}%` : 'manual'}`
         : `  worker ${pad(w.worker, 14)} asked lock ${w.lockMonths}m: NOT applied (this pool's work is lock ${s.lmt.appliedLockByte ?? 0}; a lock needs your own go-quai node, config nodeLockByte)`);
     }
   }

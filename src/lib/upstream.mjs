@@ -8,11 +8,10 @@ export class Upstream {
     this.state = new Map(this.list.map((u) => [u, { fails: 0, downUntil: 0, lastFail: 0, ok: 0 }]));
     this.preferred = this.list[0];
   }
-  /** Endpoints to try, healthy first (preferred before others), then the ones in backoff, oldest failure first. */
+  /** Endpoints to try: healthy endpoints in configured priority order (so primary recovers once backoff expires), then ones in backoff (oldest failure first). */
   order() {
     const t = this.now(), up = [], down = [];
     for (const u of this.list) (this.state.get(u).downUntil <= t ? up : down).push(u);
-    up.sort((a, b) => (a === this.preferred ? -1 : b === this.preferred ? 1 : 0));
     down.sort((a, b) => this.state.get(a).lastFail - this.state.get(b).lastFail);
     return [...up, ...down];
   }
@@ -23,12 +22,12 @@ export class Upstream {
     const base = Math.min(this.maxBackoffMs, 500 * 2 ** (s.fails - 1));
     s.downUntil = s.lastFail + base * (0.75 + Math.random() * 0.5);
   }
-  /** Run fn(url) against endpoints in order until one succeeds; a thrown error with .fatal === true stops the walk (the node answered, it just said no). */
+  /** Run fn(url) against endpoints in order until one succeeds; a thrown error with .fatal === true stops the walk without marking the endpoint healthy. */
   async run(fn) {
     let last;
     for (const u of this.order()) {
       try { const r = await fn(u); this.ok(u); return r; }
-      catch (e) { last = e; if (e.fatal) { this.ok(u); throw e; } this.fail(u); }
+      catch (e) { last = e; if (e.fatal) throw e; this.fail(u); }
     }
     throw last;
   }

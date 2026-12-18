@@ -14,7 +14,7 @@ test('upstream: failed endpoint is skipped with backoff, recovers, node refusals
   assert.equal(await u.run(async (url) => { calls.push(url); if (url === 'http://a') throw new Error('down'); return 'ok'; }), 'ok');
   assert.deepEqual(calls, ['http://a', 'http://b']); assert.equal(u.preferred, 'http://b');
   calls.length = 0; await u.run(async (url) => { calls.push(url); return 1; }); assert.deepEqual(calls, ['http://b']);
-  t += 40_000; calls.length = 0; await u.run(async (url) => { calls.push(url); return 1; }); assert.deepEqual(calls, ['http://b'], 'preferred stays until it fails');
+  t += 40_000; calls.length = 0; await u.run(async (url) => { calls.push(url); return 1; }); assert.deepEqual(calls, ['http://a'], 'primary endpoint is retried and recovered once its backoff expires');
   await assert.rejects(u.run(async () => { const e = new Error('no'); e.fatal = true; throw e; }), /no/);
 });
 

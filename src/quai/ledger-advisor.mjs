@@ -1,25 +1,70 @@
 // Quai coinbase ledger advisor & UnlockDesk on-chain burn-guard.
-// Aligned with go-quai core/state_processor.go & params/protocol_params.go (audited 2026-12-15/16).
+// Aligned with go-quai core/state_processor.go & params/protocol_params.go (audited 2026-12-15..18).
 import { checkQuaiAddress } from '../address.mjs';
+import { keccak256 } from '../lib/keccak.mjs';
+import { LOCKUP_BLOCKS } from './rewards.mjs';
 import { BPS, WEI, lockBonusBps, lockedFaceWei, discountPriceWei, breakEvenDiscountBps } from '../pool/lmt.mjs';
 
-export const COINBASE_MATURITY_BLOCKS = 216_000;      // ~16.0 days at 6.4 s blocks
-export const CONVERSION_LOCK_BLOCKS = 262_800;        // ~19.5 days at 6.4 s blocks (go-quai ConversionLockPeriod)
-export const MIN_CONVERSION_SLIP_BPS = 20;            // 0.20% minimum protocol conversion slip
-export const MAX_CONVERSION_SLIP_BPS = 9000;          // 90% protocol cubic slip cap
-export const TRANCHE_LIFECYCLE_GAS = 780_000n;        // mintFromPool + buy/fillBid + claimMatured (~780k gas total)
-export const MIN_GAS_EFFICIENT_FACE_QUAI = 1000;      // minimum face QUAI on Cyprus-1 (~34k-40.5k gwei baseFee)
+export const LIVE_UNLOCK_DESK_ADDRESS = '0x0059B80b1c593Df5D51131e05c695908b30f0660';
+// Pinned Cyprus-1 UnlockDesk runtime bytecode keccak256 hash (12,466 bytes deployed at LIVE_UNLOCK_DESK_ADDRESS)
+export const KNOWN_UNLOCK_DESK_CODE_HASHES = Object.freeze(new Set([
+  '0x20ad7c1ee6a0b57d58041fafcb3f983942dd803785afd112e6af342bb054a607',
+]));
+
+export const COINBASE_MATURITY_BLOCKS = LOCKUP_BLOCKS[0]; // 241,920 blocks (go-quai ConversionLockPeriod = 2 * BlocksPerWeek, ~17.9 days at 6.4 s)
+export const CONVERSION_LOCK_BLOCKS = LOCKUP_BLOCKS[0];   // 241,920 blocks (go-quai ConversionLockPeriod)
+export const MIN_CONVERSION_SLIP_BPS = 20;                // 0.20% minimum protocol conversion slip
+export const MAX_CONVERSION_SLIP_BPS = 9000;              // 90% protocol cubic slip cap
+export const TRANCHE_LIFECYCLE_GAS = 780_000n;            // mintFromPool + buy/fillBid + claimMatured (~780k gas total)
+export const MIN_GAS_EFFICIENT_FACE_QUAI = 1000;          // minimum face QUAI on Cyprus-1 (~34k-40.5k gwei baseFee)
 
 /**
- * Verifies that an UnlockDesk address is a valid Quai EVM contract address AND has deployed bytecode on-chain.
- * CRITICAL SAFETY GUARD: in go-quai, setting `--node.lockup-contract-address` to an EOA or undeployed address
- * with empty (`0x`) code silently BURNS locked coinbase rewards instead of crediting them.
+ * Validates that a lockup contract address (such as UnlockDesk) is NEVER paired with lockByte=0 (--node.coinbase-lockup 0).
+ * In go-quai, setting --node.lockup-contract-address with lockup byte 0 routes coinbase ETXs into the contract (vm.AddNewLock)
+ * while earning 0% lockup bonus. UnlockDesk tranches require lockByte 1..3 (3m, 6m, 12m).
  */
-export async function verifyUnlockDeskCode(quai, deskAddress) {
+export function validateLockupContractConfig({ lockupContract, lockByte = 0 } = {}) {
+  if (!lockupContract) return { ok: true, status: 'none' };
+  const addr = checkQuaiAddress(lockupContract);
+  if (!addr.ok) {
+    return {
+      ok: false,
+      status: 'invalid-address',
+      reason: `invalid Quai contract address (${addr.reason})${addr.suggestion ? `; use ${addr.suggestion}` : ''}`,
+    };
+  }
+  const secondByte = parseInt(addr.address.slice(4, 6), 16);
+  if (secondByte > 0x7f) {
+    return {
+      ok: false,
+      status: 'qi-ledger',
+      reason: `${addr.address} is on the Qi UTXO ledger (byte[1] > 0x7f); UnlockDesk must be a Quai EVM contract`,
+    };
+  }
+  const lb = Number(lockByte ?? 0);
+  if (!(Number.isInteger(lb) && lb >= 1 && lb <= 3)) {
+    return {
+      ok: false,
+      status: 'lock-byte-zero',
+      address: addr.address,
+      reason: `refusing lockByte=${lockByte ?? 0} with lockup contract ${addr.address}: go-quai --node.lockup-contract-address with --node.coinbase-lockup 0 locks coinbase ETXs inside the contract with 0% lockup bonus. Set --node.coinbase-lockup / nodeLockByte to 1..3, or remove the lockup contract`,
+    };
+  }
+  return { ok: true, status: 'valid', address: addr.address, lockByte: lb };
+}
+
+/**
+ * Verifies that an UnlockDesk address is a valid Quai EVM contract address, is not paired with lockByte=0,
+ * AND has deployed runtime bytecode matching a verified UnlockDesk code hash.
+ * CRITICAL SAFETY GUARD: in go-quai, pointing `--node.lockup-contract-address` at an EOA (0x code) burns locked rewards,
+ * and pointing it at an unrelated contract (ERC-20, router, stub) permanently traps coinbase locks inside that contract.
+ */
+export async function verifyUnlockDeskCode(quai, deskAddress, { lockByte = null, allowedCodeHashes = KNOWN_UNLOCK_DESK_CODE_HASHES } = {}) {
   const addr = checkQuaiAddress(deskAddress);
   if (!addr.ok) {
     return {
       ok: false,
+      status: 'invalid-address',
       reason: `invalid Quai contract address (${addr.reason})${addr.suggestion ? `; use ${addr.suggestion}` : ''}`,
       codeBytes: 0,
     };
@@ -29,24 +74,50 @@ export async function verifyUnlockDeskCode(quai, deskAddress) {
   if (secondByte > 0x7f) {
     return {
       ok: false,
+      status: 'qi-ledger',
       reason: `${addr.address} is on the Qi UTXO ledger (byte[1] > 0x7f); UnlockDesk must be a Quai EVM contract`,
       codeBytes: 0,
     };
+  }
+  if (lockByte !== null) {
+    const lbCheck = validateLockupContractConfig({ lockupContract: addr.address, lockByte });
+    if (!lbCheck.ok) {
+      return {
+        ok: false,
+        status: lbCheck.status,
+        address: addr.address,
+        reason: lbCheck.reason,
+        codeBytes: 0,
+      };
+    }
   }
   try {
     const code = await quai.call('quai_getCode', [addr.address, 'latest']);
     const hex = typeof code === 'string' ? code.replace(/^0x/i, '') : '';
     const codeBytes = Math.floor(hex.length / 2);
-    if (codeBytes === 0) {
+    if (codeBytes === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
       return {
         ok: false,
+        status: 'empty',
         reason: `${addr.address} has NO deployed bytecode on Cyprus-1 (quai_getCode = 0x). NEVER point go-quai --node.lockup-contract-address at an empty address or coinbase rewards will burn`,
         codeBytes: 0,
       };
     }
-    return { ok: true, address: addr.address, codeBytes };
+    const codeHash = '0x' + keccak256(Buffer.from(hex, 'hex')).toString('hex');
+    const normalizedAllowed = new Set([...(allowedCodeHashes || [])].map((h) => String(h).toLowerCase()));
+    if (!normalizedAllowed.has(codeHash.toLowerCase())) {
+      return {
+        ok: false,
+        status: 'unknown-contract',
+        address: addr.address,
+        codeBytes,
+        codeHash,
+        reason: `${addr.address} has ${codeBytes} bytes of bytecode (keccak256 ${codeHash}), which does NOT match verified UnlockDesk runtime bytecode. Never point go-quai --node.lockup-contract-address at an unverified contract or coinbase locks will be trapped`,
+      };
+    }
+    return { ok: true, status: 'unlockdesk', address: addr.address, codeBytes, codeHash };
   } catch (e) {
-    return { ok: false, reason: `could not verify bytecode via quai_getCode: ${e.message}`, codeBytes: 0 };
+    return { ok: false, status: 'rpc-error', reason: `could not verify bytecode via quai_getCode: ${e.message}`, codeBytes: 0 };
   }
 }
 

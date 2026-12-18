@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { discoverNativeShaBin } from '../src/sha256d-worker.mjs';
-import { verifyUnlockDeskCode, evaluateLedgerChoice, evaluateTrancheGasEfficiency, MIN_GAS_EFFICIENT_FACE_QUAI } from '../src/quai/ledger-advisor.mjs';
+import { keccak256 } from '../src/lib/keccak.mjs';
+import { verifyUnlockDeskCode, evaluateLedgerChoice, evaluateTrancheGasEfficiency, MIN_GAS_EFFICIENT_FACE_QUAI, KNOWN_UNLOCK_DESK_CODE_HASHES } from '../src/quai/ledger-advisor.mjs';
 import { runDoctor } from '../src/doctor.mjs';
 import { QuaiClient } from '../src/quai/client.mjs';
 import { HathorClient } from '../src/hathor/client.mjs';
@@ -79,16 +80,25 @@ test('v0.7.0: verifyUnlockDeskCode and runDoctor block empty-bytecode UnlockDesk
   assert.equal(docFail.ok, false);
   assert.equal(docFail.checks.find((c) => c.name === 'UnlockDesk contract')?.status, 'fail');
 
-  // 2. Deployed bytecode must PASS
-  const deployedCheck = await verifyUnlockDeskCode(makeQuai('0x608060405234801561001057600080fd5b50'), deskAddr);
+  // 2. Arbitrary non-UnlockDesk stub must FAIL (prevents locking rewards in an unrelated contract)
+  const stubCheck = await verifyUnlockDeskCode(makeQuai('0x608060405234801561001057600080fd5b50'), deskAddr);
+  assert.equal(stubCheck.ok, false);
+  assert.equal(stubCheck.status, 'unknown-contract');
+
+  // 3. Verified UnlockDesk bytecode hash + valid nodeLockByte 3 must PASS
+  const validCode = Buffer.alloc(12466, 0x5b);
+  const validHash = '0x' + keccak256(validCode).toString('hex');
+  const allowed = new Set([...KNOWN_UNLOCK_DESK_CODE_HASHES, validHash]);
+  const deployedCheck = await verifyUnlockDeskCode(makeQuai('0x' + validCode.toString('hex')), deskAddr, { lockByte: 3, allowedCodeHashes: allowed });
   assert.equal(deployedCheck.ok, true);
-  assert.equal(deployedCheck.codeBytes, 18);
+  assert.equal(deployedCheck.codeBytes, 12466);
 
   const docOk = await runDoctor(
-    { quaiAddress: userAddr, host: '127.0.0.1', port: 0, scrypt: false, kawpow: false, hathor: false, unlockDesk: deskAddr },
-    { quai: makeQuai('0x608060405234801561001057600080fd5b50'), hathor, portProbe: async () => null },
+    { quaiAddress: userAddr, host: '127.0.0.1', port: 0, scrypt: false, kawpow: false, hathor: false, unlockDesk: deskAddr, nodeLockByte: 3 },
+    { quai: makeQuai('0x' + validCode.toString('hex')), hathor, portProbe: async () => null, allowedDeskCodeHashes: allowed },
   );
   assert.equal(docOk.checks.find((c) => c.name === 'UnlockDesk contract')?.status, 'ok');
+  assert.equal(docOk.checks.find((c) => c.name === 'UnlockDesk lock byte')?.status, 'ok');
 });
 
 test('v0.7.0: evaluateLedgerChoice & evaluateTrancheGasEfficiency model Cyprus-1 gas floor, qit truncation, and Lock-3 LMT uplift', () => {

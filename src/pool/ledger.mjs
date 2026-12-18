@@ -15,6 +15,7 @@ export class JsonlLedger {
     mkdirSync(dir, { recursive: true });
     this.file = join(dir, `${name}.jsonl`);
     this.fd = null; this.size = 0; this.dirty = false; this.timer = null; this.seq = 0;
+    this.closed = false; this.rotateBackoffUntil = 0; this.rotateErrors = 0; this.lastError = null;
     this.#open();
     if (syncMs > 0) { this.timer = setInterval(() => this.flush(), syncMs); this.timer.unref?.(); }
   }
@@ -31,30 +32,46 @@ export class JsonlLedger {
 
   /** Append one record. Returns the record as written (with its `at` ISO time). */
   append(rec, { sync = false } = {}) {
-    if (this.fd == null) throw new Error('ledger closed');
-    const line = JSON.stringify({ at: new Date(this.now()).toISOString(), ...rec }) + '\n';
-    if (this.size > 0 && this.size + Buffer.byteLength(line) > this.maxBytes) this.rotate();
+    if (this.closed) throw new Error('ledger closed');
+    if (this.fd == null) this.#open();
+    const out = { at: new Date(this.now()).toISOString(), ...rec };
+    const line = JSON.stringify(out) + '\n';
+    const bytes = Buffer.byteLength(line);
+    if (this.size > 0 && this.size + bytes > this.maxBytes && this.now() >= this.rotateBackoffUntil) this.rotate();
+    if (this.fd == null) this.#open();
     writeSync(this.fd, line);
-    this.size += Buffer.byteLength(line); this.dirty = true;
+    this.size += bytes; this.dirty = true;
     if (sync) this.flush();
-    return JSON.parse(line);
+    return out;
   }
 
   flush() { if (this.fd != null && this.dirty) { try { fsyncSync(this.fd); } catch { /* best effort */ } this.dirty = false; } }
 
   rotate() {
-    this.flush(); closeSync(this.fd);
+    this.flush();
+    if (this.fd != null) { closeSync(this.fd); this.fd = null; }
     const ts = new Date(this.now()).toISOString().replace(/[:.]/g, '-');
     let target;
     do {
       const seq = String(++this.seq).padStart(6, '0');
       target = join(this.dir, `${this.name}-${ts}-${seq}.jsonl`);
     } while (existsSync(target));
-    renameSync(this.file, target);
+    try {
+      renameSync(this.file, target);
+      this.rotateBackoffUntil = 0;
+    } catch (e) {
+      // Transient Windows file lock (EBUSY/EPERM) or target error: reopen live file in append mode so mining continues without EBADF
+      this.rotateErrors++;
+      this.lastError = e.code || e.message;
+      this.rotateBackoffUntil = this.now() + 5000;
+      this.#open();
+      return false;
+    }
     this.#open();
+    return true;
   }
 
-  close() { clearInterval(this.timer); if (this.fd != null) { this.flush(); closeSync(this.fd); this.fd = null; } }
+  close() { this.closed = true; clearInterval(this.timer); if (this.fd != null) { this.flush(); try { closeSync(this.fd); } finally { this.fd = null; } } }
 
   /** Rotated files oldest first, then the live file. */
   files() { return ledgerFiles(this.dir, this.name); }
@@ -79,13 +96,50 @@ export function readLedger(dir, name) {
   return { records: out, skipped };
 }
 
-/** Read records newest first until `stop(record)` returns true for the accumulated set (used to rebuild the PPLNS window). */
+/**
+ * Read records newest first in reverse 256 KiB chunks until `wantMoreAfter(picked, newestRec)` returns false.
+ * Avoids reading/parsing entire multi-MB ledger files when only the tail window is needed.
+ */
 export function readLedgerTail(dir, name, wantMoreAfter) {
-  const files = ledgerFiles(dir, name).reverse(); const picked = [];
+  const files = ledgerFiles(dir, name).reverse();
+  const picked = [];
+  const CHUNK = 256 * 1024;
   for (const f of files) {
-    const recs = [];
-    for (const line of readFileSync(f, 'utf8').split('\n')) { if (!line) continue; try { recs.push(JSON.parse(line)); } catch { /* torn line */ } }
-    for (let i = recs.length - 1; i >= 0; i--) { picked.push(recs[i]); if (!wantMoreAfter(picked)) return picked.reverse(); }
+    let fd = null;
+    try {
+      fd = openSync(f, 'r');
+      let end = fstatSync(fd).size;
+      let carry = Buffer.alloc(0);
+      while (end > 0) {
+        const len = Math.min(CHUNK, end);
+        const pos = end - len;
+        const buf = Buffer.allocUnsafe(len);
+        const got = readSync(fd, buf, 0, len, pos);
+        const slice = got === len ? buf : buf.subarray(0, got);
+        const combined = carry.length ? Buffer.concat([slice, carry]) : slice;
+        let parseBuf = combined;
+        if (pos > 0) {
+          const nl = combined.indexOf(0x0a);
+          if (nl < 0) { carry = combined; end = pos; continue; }
+          carry = combined.subarray(0, nl);
+          parseBuf = combined.subarray(nl + 1);
+        } else {
+          carry = Buffer.alloc(0);
+        }
+        const lines = parseBuf.toString('utf8').split('\n');
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const line = lines[i];
+          if (!line) continue;
+          let rec;
+          try { rec = JSON.parse(line); } catch { continue; }
+          picked.push(rec);
+          if (!wantMoreAfter(picked, rec)) return picked.reverse();
+        }
+        end = pos;
+      }
+    } finally {
+      if (fd != null) try { closeSync(fd); } catch { /* ignore */ }
+    }
   }
   return picked.reverse();
 }

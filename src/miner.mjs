@@ -6,8 +6,12 @@ import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 
-const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith('--') ? [...acc, [a.slice(2), all[i + 1]]] : acc), []));
-const [host, port] = (args.pool || 'mining-eu.stratumx.org:3333').split(':');
+const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => {
+  if (!a.startsWith('--')) return acc;
+  const eq = a.indexOf('=');
+  return eq >= 0 ? [...acc, [a.slice(2, eq), a.slice(eq + 1)]] : [...acc, [a.slice(2), all[i + 1]]];
+}, []));
+const [host, port] = (args.pool || '127.0.0.1:3333').split(':');
 const user = args.user;
 const pass = args.pass || 'x';
 const threads = Number(args.threads || Math.max(1, os.cpus().length - 4));
@@ -82,6 +86,7 @@ const workers = Array.from({ length: threads }, () => {
   return w;
 });
 const live = new Map(); // jobKey -> { job, en2 }
+let currentKey = null;
 
 function dispatch() {
   if (!job || !extranonce1) return;
@@ -92,6 +97,7 @@ function dispatch() {
   const header = rev(job.version) + swapWords(job.prevhash) + root.toString('hex') + rev(job.ntime) + rev(job.nbits) + '00000000';
   const target = DIFF1 * 1_000_000n / BigInt(Math.max(1, Math.round(difficulty * 1_000_000)));
   const jobKey = `${job.id}:${en2}`;
+  currentKey = jobKey;
   // Keep the last few jobs: workers finish their current batch on the old job before switching,
   // and the pool still accepts shares for a job it has not expired.
   live.set(jobKey, { job, en2 });
@@ -102,7 +108,7 @@ function dispatch() {
 
 function onWorker(m) {
   if (m.type === 'hashes') stats.hashes += m.count;
-  else if (m.type === 'exhausted') dispatch();
+  else if (m.type === 'exhausted') { if (m.jobKey === currentKey) dispatch(); }
   else if (m.type === 'share') {
     const entry = live.get(m.jobKey);
     if (!entry) return;

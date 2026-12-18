@@ -130,19 +130,28 @@ test('MinerApp tracks Stratum lock=3,floor=800 worker into LmtTrancheBook, snaps
   }
 });
 
-test('LmtTrancheBook counts the bonus only when the work really carries the lock (own node, nodeLockByte)', () => {
+test('LmtTrancheBook counts the bonus only when the work really carries the lock (plain nodeLockByte vs UnlockDesk contract)', () => {
   const H = 11621711;
-  const own = new LmtTrancheBook({ appliedLockByte: 3, epochBlocks: 10 });
-  const e = own.recordWork({ miner: '0x00aa', lockByte: 3, height: H, baseRewardWei: 1000n * WEI, quaiAccepted: true });
-  assert.equal(e.bonusApplies, true);
-  assert.equal(e.bonusBps, 2006);
-  assert.equal(e.estimatedFaceWei, 120060n * WEI / 100n);
+  // Plain node lock (no deskAddress): redeem-height bonus (+14.20% = 1420 bps at 11,621,711)
+  const ownPlain = new LmtTrancheBook({ appliedLockByte: 3, epochBlocks: 10 });
+  const ep = ownPlain.recordWork({ miner: '0x00aa', lockByte: 3, height: H, baseRewardWei: 1000n * WEI, quaiAccepted: true });
+  assert.equal(ep.bonusApplies, true);
+  assert.equal(ep.bonusBps, 1420);
+  assert.equal(ep.estimatedFaceWei, 114200n * WEI / 100n);
+
+  // Desk contract lock (deskAddress configured): mint-height bonus (+20.06% = 2006 bps at 11,621,711)
+  const ownDesk = new LmtTrancheBook({ deskAddress: '0x0059B80b1c593Df5D51131e05c695908b30f0660', appliedLockByte: 3, epochBlocks: 10 });
+  const ed = ownDesk.recordWork({ miner: '0x00aa', lockByte: 3, height: H, baseRewardWei: 1000n * WEI, quaiAccepted: true });
+  assert.equal(ed.bonusApplies, true);
+  assert.equal(ed.bonusBps, 2006);
+  assert.equal(ed.estimatedFaceWei, 120060n * WEI / 100n);
+
   const pub = new LmtTrancheBook({ appliedLockByte: 0, epochBlocks: 10 });
   const p = pub.recordWork({ miner: '0x00aa', lockByte: 3, height: H, baseRewardWei: 1000n * WEI, quaiAccepted: true });
   assert.equal(p.bonusApplies, false);
   assert.equal(p.bonusBps, 0);
-  assert.equal(p.requestedBonusBps, 2006);
+  assert.equal(p.requestedBonusBps, 1420);
   assert.equal(p.estimatedFaceWei, 1000n * WEI);
-  const sum = own.summary([{ authorized: true, lockByte: 2, worker: 'w', address: '0x00aa' }], H);
+  const sum = ownPlain.summary([{ authorized: true, lockByte: 2, worker: 'w', address: '0x00aa' }], H);
   assert.equal(sum.lockedWorkers[0].bonusApplies, false, 'a worker asking lock 2 on lock-3 work gets no lock-2 bonus');
 });

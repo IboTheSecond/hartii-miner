@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // hartii-miner start | status | test | init
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { cpus } from 'node:os';
@@ -19,7 +19,7 @@ import { HathorGuard } from './guard.mjs';
 import { fetchLiveProfit, renderProfitTable } from './profit.mjs';
 import { LOCK_MONTHS, lockBonusBps, lockDays, breakEvenDiscountBps } from './pool/lmt.mjs';
 import { evaluateLedgerChoice, evaluateTrancheGasEfficiency, MIN_GAS_EFFICIENT_FACE_QUAI } from './quai/ledger-advisor.mjs';
-import { isLoopback } from './security.mjs';
+import { isLoopback, parseAllow, printable } from './security.mjs';
 import { formatProofLine, readProofEntries } from './proofs.mjs';
 
 const USAGE = `hartii-miner <command> [options]
@@ -54,28 +54,80 @@ options for start:
   --dry-run                never submit to network (default in fresh init config.json)
   --no-hathor  --no-scrypt  --no-kawpow  --plain (no screen redraw)  --non-interactive (for init)`;
 
+const BOOL_FLAGS = new Set([
+  'no-hathor', 'hathor', 'no-scrypt', 'no-kawpow', 'dry-run', 'live',
+  'allow-any', 'non-interactive', 'plain', 'json', 'pool', 'help', 'version', 'force',
+]);
+const VALUE_FLAGS = new Set([
+  'config', 'quai', 'unlock-desk', 'epoch-blocks', 'ws', 'port', 'scrypt-port', 'kawpow-port',
+  'host', 'mode', 'pool-address', 'pool-fee', 'data-dir', 'status-port', 'hathor-payout', 'hathor-address',
+  'cpu-threads', 'allow', 'max-conns', 'goal', 'n', 'height', 'discount', 'face', 'sha', 'scrypt', 'kawpow',
+]);
+
 function parseArgs(argv) {
   const a = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
+    if (t === '-h') { a.help = true; continue; }
+    if (t === '-v') { a.version = true; continue; }
     if (!t.startsWith('--')) { a._.push(t); continue; }
-    const k = t.slice(2);
-    if (['no-hathor', 'hathor', 'no-scrypt', 'no-kawpow', 'dry-run', 'live', 'allow-any', 'non-interactive', 'plain', 'json', 'pool'].includes(k)) a[k] = true; else a[k] = argv[++i];
+    const eq = t.indexOf('=');
+    const k = eq >= 0 ? t.slice(2, eq) : t.slice(2);
+    const inlineVal = eq >= 0 ? t.slice(eq + 1) : undefined;
+    if (BOOL_FLAGS.has(k)) {
+      if (inlineVal === undefined || inlineVal === 'true' || inlineVal === '1') a[k] = true;
+      else if (inlineVal === 'false' || inlineVal === '0') a[k] = false;
+      else { console.error(`Invalid boolean value "${inlineVal}" for --${k} (use true or false)`); process.exit(2); }
+      continue;
+    }
+    if (!VALUE_FLAGS.has(k)) {
+      console.error(`Unknown option --${k} (run "hartii-miner --help" for valid options)`);
+      process.exit(2);
+    }
+    const v = inlineVal !== undefined ? inlineVal : argv[++i];
+    if (v === undefined || (inlineVal === undefined && v.startsWith('--'))) {
+      console.error(`Option --${k} requires a value`);
+      process.exit(2);
+    }
+    a[k] = v;
   }
   return a;
+}
+
+function parsePortOpt(val, flagName) {
+  const s = String(val).trim();
+  const n = Number(s);
+  if (!s || !Number.isInteger(n) || n < 0 || n > 65535) {
+    console.error(`${flagName} must be an integer between 0 and 65535`);
+    process.exit(2);
+  }
+  return n;
+}
+
+function parsePosIntOpt(val, flagName) {
+  const s = String(val).trim();
+  const n = Number(s);
+  if (!s || !Number.isInteger(n) || n < 1) {
+    console.error(`${flagName} must be a positive integer (>= 1)`);
+    process.exit(2);
+  }
+  return n;
 }
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const args = parseArgs(process.argv.slice(2));
 const cmd = args._[0];
 
+if (args.help || cmd === 'help') { console.log(USAGE); process.exit(0); }
+if (args.version || cmd === 'version') { console.log(VERSION); process.exit(0); }
+
 async function start() {
   const file = args.config || configPath();
   const cfg = { ...loadConfig(file) };
   if (args.quai) cfg.quaiAddress = args.quai;
-  if (args.port) cfg.port = Number(args.port);
-  if (args['scrypt-port']) cfg.scryptPort = Number(args['scrypt-port']);
-  if (args['kawpow-port']) cfg.kawpowPort = Number(args['kawpow-port']);
+  if (args.port !== undefined) cfg.port = parsePortOpt(args.port, '--port');
+  if (args['scrypt-port'] !== undefined) cfg.scryptPort = parsePortOpt(args['scrypt-port'], '--scrypt-port');
+  if (args['kawpow-port'] !== undefined) cfg.kawpowPort = parsePortOpt(args['kawpow-port'], '--kawpow-port');
   if (args['no-kawpow']) cfg.kawpow = false;
   if (args.host) cfg.host = args.host;
   if (args.mode) cfg.mode = args.mode;
@@ -86,24 +138,27 @@ async function start() {
     cfg.poolFeePercent = fee;
   }
   if (args['data-dir']) cfg.dataDir = args['data-dir'];
-  if (args['status-port']) cfg.statusPort = Number(args['status-port']);
+  if (args['status-port'] !== undefined) cfg.statusPort = parsePortOpt(args['status-port'], '--status-port');
   if (cfg.mode && cfg.mode !== 'solo' && cfg.mode !== 'pool') { console.error('mode must be "solo" or "pool"'); process.exit(2); }
   const pool = cfg.mode === 'pool';
   if (pool) { if (!cfg.poolAddress) { console.error(`Pool mode needs poolAddress (the wallet every reward lands in). Run "hartii-miner init --pool" and edit ${file}, or pass --pool-address 0x...`); process.exit(2); } cfg.quaiAddress = cfg.poolAddress; if (cfg.hathor !== true) cfg.hathor = false; cfg.kawpow = false; }
   if (args['hathor-payout']) cfg.hathorPayout = args['hathor-payout'];
   if (args['hathor-address']) cfg.hathorAddress = args['hathor-address'];
   if (cfg.hathorPayout && !['hartii', 'own'].includes(cfg.hathorPayout)) { console.error('hathorPayout must be "hartii" or "own"'); process.exit(2); }
-  if (args.allow) cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
-  if (args['max-conns']) cfg.limits = { ...(cfg.limits || {}), maxConnections: Number(args['max-conns']) };
+  if (args.allow !== undefined) cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
+  if (Array.isArray(cfg.allow) && cfg.allow.length) {
+    try { parseAllow(cfg.allow); } catch (e) { console.error(e.message); process.exit(2); }
+  }
+  if (args['max-conns'] !== undefined) cfg.limits = { ...(cfg.limits || {}), maxConnections: parsePosIntOpt(args['max-conns'], '--max-conns') };
   if (args.ws) cfg.quaiWs = args.ws;
   if (args['unlock-desk']) cfg.unlockDesk = args['unlock-desk'];
-  if (args['epoch-blocks']) cfg.epochBlocks = Number(args['epoch-blocks']);
-  if (args.hathor) cfg.hathor = true;
+  if (args['epoch-blocks'] !== undefined) cfg.epochBlocks = parsePosIntOpt(args['epoch-blocks'], '--epoch-blocks');
+  if (args.hathor !== undefined) cfg.hathor = Boolean(args.hathor);
   if (args['no-hathor']) cfg.hathor = false;
   if (args['no-scrypt']) cfg.scrypt = false;
-  if (args['dry-run']) cfg.dryRun = true;
+  if (args['dry-run'] !== undefined) cfg.dryRun = Boolean(args['dry-run']);
   if (args.live) cfg.dryRun = false;
-  if (args.goal) cfg.goal = args.goal === 'forever' ? null : Number(args.goal);
+  if (args.goal !== undefined) cfg.goal = args.goal === 'forever' ? null : parsePosIntOpt(args.goal, '--goal');
   if (!cfg.quaiAddress) { console.error(`No Quai payout address. Run "hartii-miner init" and edit ${file}, or pass --quai 0x...`); process.exit(2); }
   const addr = checkQuaiAddress(cfg.quaiAddress);
   if (!addr.ok) { console.error(`${cfg.quaiAddress}: ${addr.reason}.${addr.suggestion ? `\n  Use this spelling instead (the Quai RPC rejects other letter case): ${addr.suggestion}` : ''}`); process.exit(2); }
@@ -127,27 +182,72 @@ async function start() {
   cfg.proofsFile ??= proofsPath(); cfg.guardFile ??= guardPath(); cfg.prices ??= true;
   let app;
   try { app = new MinerApp(cfg); } catch (e) { console.error(e.message); process.exit(2); }
-  await app.start();
+  try {
+    await app.start();
+  } catch (e) {
+    await app.stop().catch(() => {});
+    if (e?.code === 'EADDRINUSE') {
+      const pm = /:(\d+)\s*$/.exec(String(e.message || ''));
+      const portLabel = e.port ?? (pm ? pm[1] : 'configured port');
+      console.error(`Port ${portLabel} is already in use: is Hartii Miner already running?\n  Stop the other instance or pass --port / --scrypt-port / --kawpow-port / --status-port.`);
+      process.exit(2);
+    }
+    console.error(`Failed to start miner: ${printable(e?.message || String(e))}`);
+    process.exit(2);
+  }
   let cpu = null, cpuStop = false;
   const cpuThreads = args['cpu-threads'] ?? cfg.cpuThreads;
   if (cpuThreads) {
-    const n = cpuThreads === 'auto' ? cpus().length : Math.max(1, Math.min(cpus().length * 2, Number(cpuThreads) || 0));
-    if (!n) { console.error('--cpu-threads needs a number or auto'); process.exit(2); }
+    const rawN = cpuThreads === 'auto' ? cpus().length : Number(cpuThreads);
+    const n = Number.isInteger(rawN) && rawN >= 1 ? Math.min(cpus().length * 2, rawN) : 0;
+    if (!n) { console.error('--cpu-threads needs a positive integer or auto'); await app.stop().catch(() => {}); process.exit(2); }
     const launch = () => { cpu = spawn(process.execPath, [fileURLToPath(new URL('./miner.mjs', import.meta.url)), '--pool', `127.0.0.1:${app.sha.port}`, '--user', `${cfg.quaiAddress}.cpu`, '--pass', 'd=0.001', '--threads', String(n), '--minutes', '525600'], { stdio: 'ignore' }); cpu.on('exit', () => { if (!cpuStop) setTimeout(launch, 5000).unref(); }); };
     launch(); app.log(`CPU lane: ${n} thread${n > 1 ? 's' : ''} mining into the local SHA-256 pool`);
   }
   const tty = process.stdout.isTTY && !args.plain;
-  let n = 0;
+  let n = 0, warnedStatusErr = null;
   const tick = () => {
-    const s = app.snapshot();
-    mkdirSync(dirname(statusPath()), { recursive: true }); writeFileSync(statusPath(), JSON.stringify(s));
-    const text = renderTable(s);
-    if (tty) process.stdout.write('\x1b[2J\x1b[H' + text + '\n'); else if (n++ % 10 === 0) console.log(text + '\n');
+    let s;
+    try { s = app.snapshot(); } catch { return; }
+    try {
+      const sp = statusPath();
+      mkdirSync(dirname(sp), { recursive: true });
+      const tmpFile = `${sp}.tmp.${process.pid}`;
+      writeFileSync(tmpFile, JSON.stringify(s));
+      try {
+        renameSync(tmpFile, sp);
+      } catch {
+        try { unlinkSync(tmpFile); } catch { /* ignore */ }
+        writeFileSync(sp, JSON.stringify(s));
+      }
+      warnedStatusErr = null;
+    } catch (e) {
+      try { unlinkSync(`${statusPath()}.tmp.${process.pid}`); } catch { /* ignore */ }
+      const code = e?.code || e?.message || 'error';
+      if (warnedStatusErr !== code) {
+        warnedStatusErr = code;
+        app.log(`status.json write skipped (${code}); mining continues`);
+      }
+    }
+    try {
+      const text = renderTable(s);
+      if (tty) process.stdout.write('\x1b[2J\x1b[H' + text + '\n'); else if (n++ % 10 === 0) console.log(text + '\n');
+    } catch { /* ignore broken stdout pipe */ }
   };
   const t = setInterval(tick, 2000); tick();
-  const quit = async (why) => { clearInterval(t); cpuStop = true; cpu?.kill(); console.log(`\nstopping (${why})`); await app.stop(); process.exit(0); };
+  let quitting = null;
+  const quit = (why) => {
+    if (quitting) return quitting;
+    quitting = (async () => {
+      clearInterval(t); cpuStop = true; cpu?.kill(); console.log(`\nstopping (${why})`);
+      await app.stop(); process.exit(0);
+    })();
+    return quitting;
+  };
   app.on('goal', () => quit('goal reached'));
-  process.on('SIGINT', () => quit('Ctrl+C'));
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
+    process.on(sig, () => quit(sig === 'SIGINT' ? 'Ctrl+C' : sig));
+  }
 }
 
 async function status() {
@@ -172,11 +272,14 @@ async function status() {
 
 async function initCommand() {
   const p = args.config || configPath();
-  if (existsSync(p)) { console.log(`${p} already exists, not overwriting.`); return; }
+  if (existsSync(p) && !args.force) { console.log(`${p} already exists, not overwriting (pass --force to overwrite).`); return; }
   const isPool = Boolean(args.pool);
   const cfg = structuredClone(isPool ? EXAMPLE_POOL_CONFIG : EXAMPLE_CONFIG);
   const supplied = isPool ? args['pool-address'] : args.quai;
-  if (args.allow) cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
+  if (args.allow) {
+    cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
+    try { parseAllow(cfg.allow); } catch (e) { console.error(e.message); process.exit(2); }
+  }
   if (args['pool-fee'] !== undefined && isPool) {
     const fee = Number(args['pool-fee']);
     if (!Number.isFinite(fee) || fee < 0 || fee > 5) { console.error('--pool-fee must be between 0 and 5'); process.exit(2); }
@@ -303,7 +406,7 @@ switch (cmd) {
     if (s?.lmt) {
       console.log(`\nLive pool LMTs: ${s.lmt.activeLockedWorkers} locked worker(s), ${s.lmt.trancheCount} tranche(s), applied lock ${s.lmt.appliedLockByte ?? 0}`);
       for (const tr of s.lmt.tranches) {
-        console.log(`  epoch=${tr.epoch} miner=${tr.miner} lock=${tr.lockMonths}m applied=${tr.bonusApplies ? 'yes' : 'no'} shares=${tr.shares} hits=${tr.networkHits} faceWei=${tr.estimatedFaceWei}`);
+        console.log(`  epoch=${tr.epoch} miner=${printable(tr.miner)} lock=${tr.lockMonths}m applied=${tr.bonusApplies ? 'yes' : 'no'} shares=${tr.shares} hits=${tr.networkHits} faceWei=${printable(tr.estimatedFaceWei)}`);
       }
     } else {
       console.log('\nPool status not running yet.');
@@ -320,14 +423,20 @@ switch (cmd) {
   }
   case 'doctor': {
     const file = args.config || configPath();
-    const cfg = { ...DEFAULTS, ...loadConfig(file), hathorAddress: HARTII_HATHOR_ADDRESS };
+    const loaded = loadConfig(file);
+    const cfg = { ...DEFAULTS, ...loaded, hathorAddress: loaded.hathorPayout === 'own' && loaded.hathorAddress ? loaded.hathorAddress : HARTII_HATHOR_ADDRESS };
     if (args.quai) cfg.quaiAddress = args.quai;
     if (args.host) cfg.host = args.host;
     if (args['unlock-desk']) cfg.unlockDesk = args['unlock-desk'];
     if (args.mode) cfg.mode = args.mode;
     if (args['pool-address']) cfg.poolAddress = args['pool-address'];
     if (args['data-dir']) cfg.dataDir = args['data-dir'];
-    if (args['status-port']) cfg.statusPort = Number(args['status-port']);
+    if (args['status-port'] !== undefined) cfg.statusPort = parsePortOpt(args['status-port'], '--status-port');
+    if (args.allow !== undefined) cfg.allow = String(args.allow).split(',').map((x) => x.trim()).filter(Boolean);
+    if (args.hathor !== undefined) cfg.hathor = Boolean(args.hathor);
+    if (args['no-hathor']) cfg.hathor = false;
+    if (args['hathor-payout']) cfg.hathorPayout = args['hathor-payout'];
+    if (args['hathor-address']) cfg.hathorAddress = args['hathor-address'];
     if (cfg.mode && cfg.mode !== 'solo' && cfg.mode !== 'pool') { console.error('mode must be "solo" or "pool"'); process.exit(2); }
     const pool = cfg.mode === 'pool';
     if (pool) { if (!cfg.poolAddress) { console.error(`Pool mode needs poolAddress (the wallet every reward lands in). Run "hartii-miner init --pool" and edit ${file}, or pass --pool-address 0x...`); process.exit(2); } cfg.quaiAddress = cfg.poolAddress; if (cfg.hathor !== true) cfg.hathor = false; cfg.kawpow = false; }

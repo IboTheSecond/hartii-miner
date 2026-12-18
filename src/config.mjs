@@ -17,6 +17,7 @@ export const EXAMPLE_CONFIG = {
   scryptPort: DEFAULTS.scryptPort,
   kawpowPort: DEFAULTS.kawpowPort,
   startDifficulty: DEFAULTS.startDifficulty,
+  scryptStartDifficulty: DEFAULTS.scryptStartDifficulty,
   dryRun: true, // Safe first-run default: verifies stratum + ASIC shares without submitting. Pass --live or set dryRun: false once your worker shows accepted shares
   allow: [], // Set your LAN CIDR (e.g. ["192.168.1.0/24"]) before going live on 0.0.0.0
   hathor: false, // Off by default until an on-chain block proves zero leak. Opt in with --hathor or hathor: true

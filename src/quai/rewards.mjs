@@ -27,6 +27,19 @@ export function lockupBonusPct(lock, blockNumber) {
 }
 
 /**
+ * Exact wei credited by go-quai for a coinbase ETX of `value` wei with `lock` (0..3) emitted/processed at `blockNumber`.
+ * - Plain lock (no contract): RedeemLockedQuai applies CalculateCoinbaseValueWithLockup at the redeem block (blockNumber + LOCKUP_BLOCKS[lock]).
+ * - Contract lock (--node.lockup-contract-address): state_processor.go applies CalculateCoinbaseValueWithLockup at the mint/processing block before vm.AddNewLock.
+ */
+export function creditedCoinbaseWei(value, lock, blockNumber, { contract = false } = {}) {
+  const v = BigInt(value);
+  if (!(lock >= 1 && lock <= 3)) return v;
+  const atBlock = contract ? Number(blockNumber) : Number(blockNumber) + LOCKUP_BLOCKS[lock];
+  if (!Number.isFinite(atBlock) || atBlock < 2 * 30 * BLOCKS_PER_DAY) return v;
+  return (v * BigInt(lockupMultiple(lock, atBlock))) / 100000n;
+}
+
+/**
  * core/headerchain.go CalculateTimeDiscountedShareReward (after InclusionDepthChangeBlock): the reward of a share is scaled by a factor
  * that depends on  age = share header time (ntime) - signature time in the template coinbase:
  *   age <= 3 s: 100%;  age >= live: 70% (UnlivelySharePenalty 70 / divisor 100);  linear in between.
@@ -40,9 +53,17 @@ export function timeFactor({ algo, ntime, signatureTime }) {
   return (70 * range + 30 * distance) / (100 * range);
 }
 
-/** Quai-ledger coinbase ETX of a workshare: input = lockup byte + 32-byte workshare hash (core/worker.go: `1+common.HashLength`). */
+/**
+ * Quai-ledger coinbase ETX of a workshare (core/worker.go & core/state_processor.go):
+ *  - 33 bytes: lock(1) + workshareHash(32)                                     (plain lock)
+ *  - 53 bytes: lock(1) + contractAddr(20) + workshareHash(32)                  (contract lock, e.g. UnlockDesk)
+ *  - 73 bytes: lock(1) + contractAddr(20) + delegateAddr(20) + workshareHash(32) (delegated contract lock)
+ */
 export function parseCoinbaseEtx(etx) {
-  const inp = String(etx?.input || '').replace(/^0x/, '');
-  if (inp.length !== 2 * 33) return null;
-  return { lock: parseInt(inp.slice(0, 2), 16), hash: '0x' + inp.slice(2), to: etx.to, value: BigInt(etx.value) };
+  const inp = String(etx?.input || '').replace(/^0x/i, '');
+  if (![66, 106, 146].includes(inp.length) || !/^[0-9a-fA-F]+$/.test(inp)) return null;
+  const lock = parseInt(inp.slice(0, 2), 16);
+  const contract = inp.length >= 106 ? '0x' + inp.slice(2, 42) : null;
+  const delegate = inp.length === 146 ? '0x' + inp.slice(42, 82) : null;
+  return { lock, hash: '0x' + inp.slice(-64), to: etx.to, value: BigInt(etx.value), contract, delegate };
 }

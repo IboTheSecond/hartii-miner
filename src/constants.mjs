@@ -35,6 +35,8 @@ export const DEFAULTS = {
   kawpow: true,
   host: '0.0.0.0',
   startDifficulty: 1024,
+  scryptStartDifficulty: 32768,
+  scryptMinDifficulty: 16,
   quaiPollMs: 400,
   hathorPollMs: 5000,
   hathorMaxStaleMs: 25_000,

@@ -23,10 +23,20 @@ export function parseAllow(list) {
 
 export const isLoopback = (h) => /^(127\.|localhost$|::1$)/.test(h || '');
 
+const posCap = (v, def) => { const n = Number(v); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : def; };
+
 /** Per-server connection policy: allowlist, total and per-IP caps, line size, message rate, idle and unauthorised-deadline timeouts. */
 export class ConnPolicy {
   constructor({ allow = [], maxConnections = 2000, maxPerIp = 64, maxLineBytes = 4096, maxMsgPerSec = 200, idleMs = 15 * 60_000, authDeadlineMs = 30_000, now = () => Date.now() } = {}) {
-    Object.assign(this, { maxConnections, maxPerIp, maxLineBytes, maxMsgPerSec, idleMs, authDeadlineMs, now });
+    Object.assign(this, {
+      maxConnections: posCap(maxConnections, 2000),
+      maxPerIp: posCap(maxPerIp, 64),
+      maxLineBytes: posCap(maxLineBytes, 4096),
+      maxMsgPerSec: posCap(maxMsgPerSec, 200),
+      idleMs: posCap(idleMs, 15 * 60_000),
+      authDeadlineMs: posCap(authDeadlineMs, 30_000),
+      now,
+    });
     this.allowed = parseAllow(allow); this.perIp = new Map(); this.total = 0; this.refused = { allow: 0, total: 0, perIp: 0, oversize: 0, rate: 0, idle: 0, unauth: 0 };
   }
   /** @returns {string|null} refusal reason, or null when accepted (the caller must call release() on close) */
@@ -84,6 +94,10 @@ export function validEnvelope(m) {
 // --- output and endpoint safety ---
 /** Replace control characters (ANSI escapes, CR, BEL, ...) so text from a remote node or miner cannot rewrite the user's terminal. Keeps \n only when asked. */
 export const printable = (s, { newlines = false } = {}) => String(s ?? '').replace(newlines ? /[\x00-\x09\x0b-\x1f\x7f-\x9f]/g : /[\x00-\x1f\x7f-\x9f]/g, '?');
+/** Strip full ANSI CSI/OSC escape sequences and any remaining control characters completely (used for untrusted worker/miner labels). */
+export const stripAnsi = (s) => String(s ?? '')
+  .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, '')
+  .replace(/[\x00-\x1f\x7f-\x9f]/g, '');
 
 const PRIVATE_HOST = /^(localhost|\[?::1\]?|127(\.\d{1,3}){3}|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|169\.254(\.\d{1,3}){2}|[^.]+\.local)$/i;
 /**

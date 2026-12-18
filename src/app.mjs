@@ -62,7 +62,7 @@ export class MinerApp extends EventEmitter {
     if (!hathor) assertSafeEndpoints(this.cfg.hathorNode, 'hathorNode');
     if (this.cfg.quaiWs) assertSafeEndpoints(this.cfg.quaiWs, 'quaiWs', { ws: true });
     const limits = { allow: this.cfg.allow ?? [], ...(pool ? { maxPerIp: 16 } : {}), ...(this.cfg.limits || {}) };
-    this.cleanJobsOn = this.cfg.cleanJobsOn ?? (pool ? 'height' : this.cfg.cleanOnQuaiRoot ? 'quairoot' : 'donor'); this.lastPub = {};
+    this.cleanJobsOn = this.cfg.cleanJobsOn ?? (pool ? 'height' : this.cfg.cleanOnQuaiRoot ? 'quairoot' : 'donor'); this.lastPub = {}; this.lastPubTpl = {}; this.inFlightSubmits = new Set();
     if (!['donor', 'quairoot', 'height'].includes(this.cleanJobsOn)) throw new Error('cleanJobsOn must be "donor", "quairoot" or "height"');
     // pool-only server hooks: payable usernames, difficulty cap, old-job guard, ban on repeated invalid shares
     const poolOpts = pool ? { staleGraceMs: this.cfg.staleGraceMs ?? 10_000, maxHeightLag: this.cfg.maxJobHeightLag, capFixedDiff: true, banInvalid: this.cfg.banInvalidShares ?? 100,
@@ -71,10 +71,10 @@ export class MinerApp extends EventEmitter {
     this.quai = quai || new QuaiClient({ rpc: this.cfg.quaiRpc });
     this.hathorClient = hathor || new HathorClient({ node: this.cfg.hathorNode });
     this.sha = new StratumServer({ algo: 'sha256', host: this.cfg.host, port: this.cfg.port, en1Size: this.cfg.hathor ? 2 : 4, startDifficulty: this.cfg.startDifficulty, staleGraceMs: this.cfg.staleGraceMs, limits, minDifficulty: this.cfg.minShareDifficulty, ...poolOpts });
-    this.scrypt = this.cfg.scrypt ? new StratumServer({ algo: 'scrypt', host: this.cfg.host, port: this.cfg.scryptPort, en1Size: 4, startDifficulty: Math.max(0.001, this.cfg.startDifficulty / 65536), limits, minDifficulty: this.cfg.minShareDifficulty, ...poolOpts }) : null;
+    this.scrypt = this.cfg.scrypt ? new StratumServer({ algo: 'scrypt', host: this.cfg.host, port: this.cfg.scryptPort, en1Size: 4, startDifficulty: this.cfg.scryptStartDifficulty ?? DEFAULTS.scryptStartDifficulty, limits, minDifficulty: this.cfg.scryptMinDifficulty ?? this.cfg.minShareDifficulty ?? DEFAULTS.scryptMinDifficulty, ...poolOpts }) : null;
     this.pool = pool ? new PoolAccounting({ dir: this.cfg.dataDir ?? homeDir(), feePercent: this.cfg.poolFeePercent ?? POOL_FEE_PERCENT, windowWorkshares: this.cfg.pplnsWindowWorkshares, poolAddress: this.cfg.quaiAddress, ledgerOpts: this.cfg.ledgerOpts }) : null;
-    const statusPort = this.cfg.statusPort ?? (pool ? 3380 : null);
-    this.status = statusPort == null ? null : new StatusServer({ host: this.cfg.statusHost, port: statusPort, getSnapshot: () => this.snapshot(), version: VERSION });
+    const sp = this.cfg.statusPort === undefined ? (pool ? 3380 : null) : this.cfg.statusPort;
+    this.status = sp != null && sp !== false ? new StatusServer({ host: this.cfg.statusHost, port: sp, getSnapshot: () => this.snapshot(), version: VERSION }) : null;
     this.kaw = this.cfg.kawpow ? new KawServer({ host: this.cfg.host, port: this.cfg.port === 0 ? 0 : this.cfg.kawpowPort, startDifficulty: this.cfg.kawpowStartDifficulty, staleGraceMs: this.cfg.staleGraceMs, limits }) : null;
     this.lanes = { quai: lane(), quaiScrypt: lane(), quaiKawpow: lane(), hathor: lane() };
     this.tpl = { sha: null, scrypt: null, kawpow: null, hathor: null }; this.jobSeq = 0; this.logs = []; this.timers = []; this.stopped = false; this.started = Date.now();
@@ -124,21 +124,49 @@ export class MinerApp extends EventEmitter {
 
   /** Pool mode: every accepted pool share goes to the share ledger, weighted in workshare equivalents. */
   #poolShare(e, lane, srv) {
-    if (!this.pool || !e.session.address) return;
-    if (!e.accepted) { if (e.reason !== 'Job not found (stale)') this.pool.recordReject(e.session.address); return; }
+    const addr = e.address || e.session?.address;
+    const worker = e.worker || e.session?.worker;
+    if (!this.pool || !addr) return;
+    if (!e.accepted) { if (e.reason !== 'Job not found (stale)') this.pool.recordReject(addr); return; }
     e.job.hpw ??= hashesPerWorkshare(e.job.quaiTarget);
-    this.pool.recordShare({ lane, address: e.session.address, worker: e.session.worker, diff: e.diff, weight: e.diff * srv.hashesPerDiff / e.job.hpw, jobId: e.job.id });
+    this.pool.recordShare({ lane, address: addr, worker, diff: e.diff, weight: e.diff * srv.hashesPerDiff / e.job.hpw, jobId: e.job.id });
   }
 
   log(m) { const line = `${new Date().toISOString().slice(11, 19)} ${printable(m)}`; this.logs.push(line); if (this.logs.length > 12) this.logs.shift(); this.emit('log', line); }
 
   async start() {
     if (!isLoopback(this.cfg.host) && !(this.cfg.allow || []).length) this.log(`WARNING: pool listens on ${this.cfg.host} with no allowlist: any computer that can reach this machine may connect. Use --allow 192.168.1.0/24 (your LAN) or --host 127.0.0.1.`);
-    await this.sha.listen(); if (this.scrypt) await this.scrypt.listen(); if (this.kaw) await this.kaw.listen();
-    if (this.status) { await this.status.listen(); this.log(`status page http://${this.cfg.statusHost}:${this.status.port}/ (read-only)`); }
+    if (this.cfg.unlockDesk && !(Number(this.cfg.nodeLockByte) >= 1 && Number(this.cfg.nodeLockByte) <= 3)) {
+      this.log(`WARNING: unlockDesk (${this.cfg.unlockDesk}) is set with nodeLockByte=${this.cfg.nodeLockByte ?? 0}: never run go-quai --node.lockup-contract-address with --node.coinbase-lockup 0 (0% bonus). Use lockByte 1..3.`);
+    }
+    try {
+      await this.sha.listen(); if (this.scrypt) await this.scrypt.listen(); if (this.kaw) await this.kaw.listen();
+      if (this.status) { await this.status.listen(); this.log(`status page http://${this.cfg.statusHost}:${this.status.port}/ (read-only)`); }
+    } catch (e) {
+      await this.stop().catch(() => {});
+      throw e;
+    }
     if (this.pool) this.log(`POOL MODE: coinbase ${this.cfg.quaiAddress}, PPLNS window ${this.pool.windowWorkshares} workshares, fee ${this.pool.feePercent}%, ledger ${this.pool.dir}; KawPoW lane off (GPU shares cannot be verified)`);
     this.log(`stratum SHA-256 on ${this.cfg.host}:${this.sha.port}${this.scrypt ? `, Scrypt on :${this.scrypt.port}` : ''}${this.kaw ? `, KawPoW (GPU, Quai only, no merge coin) on :${this.kaw.port}` : ''}`);
-    const loop = (fn, ms) => { let busy = false; const run = async () => { if (busy || this.stopped) return; busy = true; try { await fn(); } catch (e) { this.log(`poll error: ${e.message}`); } busy = false; }; run(); this.timers.push(setInterval(run, ms)); return run; };
+    const loop = (fn, ms) => {
+      let busy = false, again = false;
+      const run = async () => {
+        if (this.stopped) return;
+        if (busy) { again = true; return; }
+        busy = true;
+        try {
+          do {
+            again = false;
+            try { await fn(); } catch (e) { this.log(`poll error: ${e.message}`); }
+          } while (again && !this.stopped);
+        } finally {
+          busy = false;
+        }
+      };
+      run();
+      this.timers.push(setInterval(run, ms));
+      return run;
+    };
     const pollSha = loop(() => this.#pollQuai('sha'), this.cfg.quaiPollMs);
     const pollScrypt = this.scrypt ? loop(() => this.#pollQuai('scrypt'), this.cfg.quaiPollMs) : null;
     if (this.cfg.hathor) loop(() => this.#pollHathor(), this.cfg.hathorPollMs);
@@ -146,19 +174,32 @@ export class MinerApp extends EventEmitter {
     // KawPoW templates are fetched only while a GPU miner is connected (no idle load on the public RPC)
     if (this.kaw) this.pollKaw = loop(() => (this.kaw.sessions.size ? this.#pollKaw() : Promise.resolve()), this.cfg.quaiPollMs);
     if (this.cfg.quaiWs) {
-      this.wsTrigger = new QuaiWsTrigger({ url: this.cfg.quaiWs, onHead: () => { pollSha(); pollScrypt?.(); }, onLog: (m) => this.log(m) });
+      this.wsTrigger = new QuaiWsTrigger({ url: this.cfg.quaiWs, onHead: () => { pollSha(); pollScrypt?.(); this.pollKaw?.(); }, onLog: (m) => this.log(m) });
       this.wsTrigger.start();
     }
   }
 
-  async stop() { this.stopped = true; this.wsTrigger?.stop(); this.notifier.close(); this.timers.forEach(clearInterval); await this.sha.close(); if (this.scrypt) await this.scrypt.close(); if (this.kaw) await this.kaw.close(); await this.status?.close(); this.pool?.close(); this.emit('stopped'); }
+  async stop() {
+    this.stopped = true;
+    this.wsTrigger?.stop();
+    this.timers.forEach(clearInterval);
+    await this.sha.close();
+    if (this.scrypt) await this.scrypt.close();
+    if (this.kaw) await this.kaw.close();
+    await this.status?.close();
+    if (this.inFlightSubmits.size) await Promise.allSettled([...this.inFlightSubmits]);
+    this.notifier.close();
+    this.pool?.close();
+    this.emit('stopped');
+  }
 
   async #pollQuai(kind) {
     const l = kind === 'sha' ? this.lanes.quai : this.lanes.quaiScrypt;
     let t;
     try { t = await this.quai.getTemplate(kind, this.cfg.quaiAddress); } catch (e) { l.errors++; throw e; }
     l.templates++; l.lastTemplateAt = Date.now(); l.height = t.height; l.target = t.target;
-    const old = this.tpl[kind]; this.tpl[kind] = t;
+    const old = this.lastPubTpl[kind] ?? this.tpl[kind];
+    this.tpl[kind] = t;
     if (old && old.quairoot === t.quairoot && old.previousblockhash === t.previousblockhash && old.coinb1 === t.coinb1) return;
     // Owner rule: clean jobs only when the donor prevhash changes. A new Quai block alone refreshes non-clean (go-quai keeps work for
     // WorkSharesInclusionDepth = 3 blocks, params/protocol_params.go), so the miner keeps its partial work. cleanOnQuaiRoot: true restores the old behaviour.
@@ -167,9 +208,11 @@ export class MinerApp extends EventEmitter {
       const heightChanged = !old || old.previousblockhash !== t.previousblockhash || old.quaiheight !== t.quaiheight;
       if (!heightChanged && lp && (t.curtime === lp.curtime || now - lp.at < this.cfg.minJobIntervalMs)) return; // same block: only a new signature time (every ~3 s) is worth a job, never as a flush
       this.lastPub[kind] = { curtime: t.curtime, at: now };
+      this.lastPubTpl[kind] = t;
       return this.#publish(kind, heightChanged);
     }
     const clean = !old || old.previousblockhash !== t.previousblockhash || (this.cleanJobsOn === 'quairoot' && old.quairoot !== t.quairoot);
+    this.lastPubTpl[kind] = t;
     this.#publish(kind, clean);
   }
 
@@ -225,9 +268,10 @@ export class MinerApp extends EventEmitter {
 
   #candidate(c, kind) {
     const { job } = c;
+    const track = (p) => { this.inFlightSubmits.add(p); p.finally(() => this.inFlightSubmits.delete(p)); return p; };
     const work = [];
-    if (c.quaiHit) work.push(this.#quaiSubmit(c, kind, QuaiClient.blockHex(c.header, c.coinbase)));
-    if (c.hathorHit && job.hathor) work.push(this.#hathorSubmit(c));
+    if (c.quaiHit) work.push(track(this.#quaiSubmit(c, kind, QuaiClient.blockHex(c.header, c.coinbase))));
+    if (c.hathorHit && job.hathor) work.push(track(this.#hathorSubmit(c)));
     return Promise.allSettled(work).then(() => this.#checkGoal());
   }
 
@@ -236,16 +280,30 @@ export class MinerApp extends EventEmitter {
     if (this.cfg.dryRun) { l.last = `dry run: share met the Quai target (height ${job.height}), not submitted`; this.log(`Quai ${kind} target hit -> ${l.last}`); return; }
     const commit = kind === 'sha' && !!job.hathorActive;
     l.submitted++;
+    let res;
     try {
-      const res = await this.quai.submit(kind, hex, job.quaiEndpoint);
-      l.accepted++;
-      const status = res?.status == null ? null : Number(res.status);
-      const sname = QUAI_STATUS[status] ?? 'unknown';
-      l.last = res?.duplicate ? 'node already had this submission (our first attempt got through, only its answer was lost); payment is not confirmed by this client' : `node accepted the submission (status ${sname}, hash ${res?.hash ?? '?'}); payment is not confirmed by this client`;
-      const links = quaiLinks({ hash: res?.hash, address: this.cfg.quaiAddress });
-      const tf = job.signatureTime != null && ntime != null ? +timeFactor({ algo: kind === 'scrypt' ? 'scrypt' : 'sha', ntime, signatureTime: job.signatureTime }).toFixed(4) : null; // the node's age discount for this share (headerchain.go CalculateTimeDiscountedShareReward)
-      const round = this.pool && res?.hash && !res?.duplicate ? this.pool.recordRound({ lane: kind, hash: res.hash, status, height: job.quaiHeight ?? job.height, endpoint: job.quaiEndpoint }) : null;
-      this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: res?.hash ?? null, number: res?.number ?? null, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, lockByte: session?.lockByte ?? 0, address: session?.address || this.cfg.quaiAddress, ntimeAgeSec: tf != null ? ntime - job.signatureTime : null, timeFactor: tf, roundId: round?.id ?? null, links });
+      res = await this.quai.submit(kind, hex, job.quaiEndpoint);
+    } catch (e) {
+      l.rejected++; l.last = `node rejected: ${printable(e.message)}`;
+      const r = kind === 'sha' ? this.guard.record({ commit, accepted: false, error: e.message }) : { class: null };
+      this.proofs.append({ kind: 'quai-rejected', lane: kind, outcome: 'rejected', error: printable(String(e.message)).slice(0, 300), reasonClass: r.class, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null });
+      this.log(`Quai ${kind} target hit -> ${l.last}`);
+      return;
+    }
+
+    // Node accepted! Keep local bookkeeping isolated so a disk error can never falsify a node-accepted workshare as rejected.
+    l.accepted++;
+    const cleanHash = typeof res?.hash === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(res.hash) ? res.hash : null;
+    const rawStatus = res?.status == null ? null : Number(res.status);
+    const status = rawStatus === 0 || rawStatus === 1 || rawStatus === 2 ? rawStatus : null;
+    const sname = QUAI_STATUS[status] ?? 'unknown';
+    l.last = res?.duplicate ? 'node already had this submission (our first attempt got through, only its answer was lost); payment is not confirmed by this client' : `node accepted the submission (status ${sname}, hash ${cleanHash ?? '?'}); payment is not confirmed by this client`;
+    try {
+      const links = quaiLinks({ hash: cleanHash, address: this.cfg.quaiAddress });
+      const tf = job.signatureTime != null && ntime != null ? +timeFactor({ algo: kind === 'scrypt' ? 'scrypt' : 'sha', ntime, signatureTime: job.signatureTime }).toFixed(4) : null;
+      const round = this.pool && cleanHash && !res?.duplicate ? this.pool.recordRound({ lane: kind, hash: cleanHash, status, height: job.quaiHeight ?? job.height, endpoint: job.quaiEndpoint }) : null;
+      const cleanNumber = typeof res?.number === 'string' && /^0x[0-9a-fA-F]{1,16}$/.test(res.number) ? res.number : (Number.isInteger(res?.number) ? res.number : null);
+      this.proofs.append({ kind: status === 2 ? 'quai-block' : 'quai-workshare', lane: kind, outcome: 'accepted', hash: cleanHash, number: cleanNumber, status, statusName: sname, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null, lockByte: session?.lockByte ?? 0, address: session?.address || this.cfg.quaiAddress, ntimeAgeSec: tf != null ? ntime - job.signatureTime : null, timeFactor: tf, roundId: round?.id ?? null, links });
       if (session?.lockByte > 0) {
         const baseWei = this.workshareReward ? BigInt(Math.round(this.workshareReward * 1e6)) * 10n ** 12n : 0n;
         this.lmt.recordWork({
@@ -259,10 +317,8 @@ export class MinerApp extends EventEmitter {
       }
       this.notifier.push({ title: `Quai ${kind} ${status === 2 ? 'BLOCK' : 'workshare'} accepted`, body: `height ${job.quaiHeight ?? job.height} status ${sname} (node accepted; payment not confirmed)\n${links.join('\n')}`, tag: status === 2 ? 'tada,tada' : 'tada' });
       if (kind === 'sha') this.guard.record({ commit, accepted: true });
-    } catch (e) {
-      l.rejected++; l.last = `node rejected: ${e.message}`;
-      const r = kind === 'sha' ? this.guard.record({ commit, accepted: false, error: e.message }) : { class: null };
-      this.proofs.append({ kind: 'quai-rejected', lane: kind, outcome: 'rejected', error: String(e.message).slice(0, 300), reasonClass: r.class, hathorCommitment: commit, height: job.quaiHeight ?? job.height, worker: session?.worker ?? null });
+    } catch (be) {
+      this.log(`BOOKKEEPING ERROR for node-accepted ${cleanHash ?? 'workshare'}: ${be.message}`);
     }
     this.log(`Quai ${kind} target hit -> ${l.last}`);
   }

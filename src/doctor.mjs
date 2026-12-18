@@ -7,10 +7,10 @@ import { checkQuaiAddress, isTestPayee } from './address.mjs';
 import { quaiTag } from './hathor/client.mjs';
 import { QuaiClient } from './quai/client.mjs';
 import { HathorClient } from './hathor/client.mjs';
-import { verifyUnlockDeskCode } from './quai/ledger-advisor.mjs';
+import { verifyUnlockDeskCode, validateLockupContractConfig } from './quai/ledger-advisor.mjs';
 import { discoverNativeShaBin } from './sha256d-worker.mjs';
 import { targetToHashes } from './earnings.mjs';
-import { isLoopback, unsafeEndpoint } from './security.mjs';
+import { isLoopback, unsafeEndpoint, parseAllow, printable } from './security.mjs';
 
 const portFree = (host, port) => new Promise((res) => { const s = net.createServer(); s.once('error', (e) => res(e.code || 'error')); s.listen(port, host, () => s.close(() => res(null))); });
 const ms = async (fn) => { const t = Date.now(); const v = await fn(); return [v, Date.now() - t]; };
@@ -28,7 +28,7 @@ function probeNativeSha() {
 }
 
 /** @returns {Promise<{checks:{name:string,status:'ok'|'warn'|'fail',detail:string}[], ok:boolean}>} */
-export async function runDoctor(cfg, { quai = new QuaiClient({ rpc: cfg.quaiRpc }), hathor = new HathorClient({ node: cfg.hathorNode }), now = () => Date.now(), nodeVersion = process.versions.node, homeDir = null, portProbe = portFree } = {}) {
+export async function runDoctor(cfg, { quai = new QuaiClient({ rpc: cfg.quaiRpc }), hathor = new HathorClient({ node: cfg.hathorNode }), now = () => Date.now(), nodeVersion = process.versions.node, homeDir = null, portProbe = portFree, allowedDeskCodeHashes = undefined } = {}) {
   const checks = []; const add = (name, status, detail) => checks.push({ name, status, detail });
   const major = Number(nodeVersion.split('.')[0]);
   add('Node.js', major >= 20 ? 'ok' : 'fail', major >= 20 ? `v${nodeVersion}` : `v${nodeVersion} is too old, Hartii Miner needs Node 20 or newer`);
@@ -43,18 +43,40 @@ export async function runDoctor(cfg, { quai = new QuaiClient({ rpc: cfg.quaiRpc 
   else add('Hathor lane', 'ok', 'OFF (default, Quai-only; pass --hathor to opt in)');
 
   if (cfg.unlockDesk) {
-    const desk = await verifyUnlockDeskCode(quai, cfg.unlockDesk);
-    add('UnlockDesk contract', desk.ok ? 'ok' : 'fail', desk.ok ? `${desk.address} verified on-chain (${desk.codeBytes} bytes deployed bytecode)` : desk.reason);
+    const desk = await verifyUnlockDeskCode(quai, cfg.unlockDesk, allowedDeskCodeHashes ? { allowedCodeHashes: allowedDeskCodeHashes } : {});
+    add('UnlockDesk contract', desk.ok ? 'ok' : 'fail', desk.ok ? `${desk.address} matches UnlockDesk runtime bytecode (${desk.codeBytes} bytes, hash ${desk.codeHash.slice(0, 14)}...)` : desk.reason);
+    const lbCheck = validateLockupContractConfig({ lockupContract: cfg.unlockDesk, lockByte: cfg.nodeLockByte ?? 0 });
+    if (!lbCheck.ok) {
+      add('UnlockDesk lock byte', cfg.dryRun === false ? 'fail' : 'warn', lbCheck.reason);
+    } else {
+      add('UnlockDesk lock byte', 'ok', `nodeLockByte=${lbCheck.lockByte} (valid 1..3 lock tier for UnlockDesk)`);
+    }
   }
 
   if (homeDir) { try { mkdirSync(homeDir, { recursive: true }); accessSync(homeDir, fsc.W_OK); add('Home folder', 'ok', `${homeDir} is writable (proofs.jsonl, guard.json, status.json)`); } catch (e) { add('Home folder', 'fail', `${homeDir}: ${e.message}`); } }
 
-  const ports = [['SHA-256 ASIC', cfg.port], cfg.scrypt ? ['Scrypt ASIC', cfg.scryptPort] : null, cfg.kawpow ? ['KawPoW GPU', cfg.kawpowPort] : null].filter(Boolean);
-  for (const [label, p] of ports) {
-    const r = await portProbe(cfg.host, p);
+  if (Array.isArray(cfg.allow) && cfg.allow.length) {
+    try {
+      parseAllow(cfg.allow);
+      add('Allowlist', 'ok', `${cfg.allow.map((x) => printable(x)).join(', ')}`);
+    } catch (e) {
+      add('Allowlist', 'fail', printable(e.message));
+    }
+  }
+
+  const effStatusPort = cfg.statusPort === undefined ? (cfg.mode === 'pool' ? 3380 : null) : cfg.statusPort;
+  const ports = [
+    ['SHA-256 ASIC', cfg.host, cfg.port],
+    cfg.scrypt ? ['Scrypt ASIC', cfg.host, cfg.scryptPort] : null,
+    cfg.kawpow ? ['KawPoW GPU', cfg.host, cfg.kawpowPort] : null,
+    effStatusPort != null && effStatusPort !== false ? ['Status HTTP', cfg.statusHost || '127.0.0.1', effStatusPort] : null,
+  ].filter(Boolean);
+  for (const [label, pHost, p] of ports) {
+    const r = await portProbe(pHost, p);
     add(`Port ${p} (${label})`, r ? 'warn' : 'ok', r ? `${r}: already in use. If Hartii Miner is already running that is fine, otherwise pick another port` : 'free');
   }
-  add('Bind address', isLoopback(cfg.host) ? 'ok' : 'warn', isLoopback(cfg.host) ? `${cfg.host} (this computer only)` : `${cfg.host} exposes the pool to your network. Use --allow 192.168.1.0/24 (your LAN) so only your own miners can connect; never forward these ports on your router`);
+  const hasAllow = Array.isArray(cfg.allow) && cfg.allow.length > 0;
+  add('Bind address', isLoopback(cfg.host) || hasAllow ? 'ok' : 'warn', isLoopback(cfg.host) ? `${cfg.host} (this computer only)` : hasAllow ? `${cfg.host} restricted to allowlist (${cfg.allow.map((x) => printable(x)).join(', ')})` : `${cfg.host} exposes the pool to your network. Use --allow 192.168.1.0/24 (your LAN) so only your own miners can connect; never forward these ports on your router`);
 
   for (const [pow, label] of [['sha', 'SHA-256'], ['scrypt', 'Scrypt'], ['kawpow', 'KawPoW']]) {
     if ((pow === 'scrypt' && !cfg.scrypt) || (pow === 'kawpow' && !cfg.kawpow)) continue;

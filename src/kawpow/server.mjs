@@ -12,7 +12,7 @@ import { kawNotifyParams } from './jobs.mjs';
 import { nextDifficulty } from '../pool/vardiff.mjs';
 import { parseUser, parsePassword } from '../pool/server.mjs';
 import { parsePasswordOptions } from '../pool/lmt.mjs';
-import { ConnPolicy, normIp, validEnvelope, cleanWorker } from '../security.mjs';
+import { ConnPolicy, normIp, validEnvelope, cleanWorker, stripAnsi } from '../security.mjs';
 
 const HEX = (v, n) => typeof v === 'string' && new RegExp(`^(0x)?[0-9a-fA-F]{${n}}$`).test(v);
 const strip = (v) => v.replace(/^0x/i, '');
@@ -66,7 +66,7 @@ export class KawServer extends EventEmitter {
       case 'mining.subscribe': s.subscribed = true; return this.#reply(s, m.id, [null, s.en1]);
       case 'mining.extranonce.subscribe': return this.#reply(s, m.id, true);
       case 'mining.authorize': {
-        const { address, worker } = parseUser(m.params?.[0]); s.user = String(m.params?.[0] ?? '').slice(0, 128); s.address = address.slice(0, 64); s.worker = cleanWorker(worker);
+        const { address, worker } = parseUser(m.params?.[0]); s.user = stripAnsi(String(m.params?.[0] ?? '')).slice(0, 128); s.address = stripAnsi(address).slice(0, 64); s.worker = cleanWorker(stripAnsi(worker));
         const { diff: d, lockByte, autoSellFloorBps } = parsePasswordOptions(m.params?.[1]);
         s.lockByte = lockByte; s.autoSellFloorBps = autoSellFloorBps;
         if (d) { s.fixedDiff = Math.min(this.maxDifficulty, Math.max(1e-6, d)); s.diff = s.fixedDiff; }
