@@ -17,7 +17,7 @@ You need [Node.js 20 or newer](https://nodejs.org) and your Quai Cyprus-1 addres
 
 **Windows (PowerShell or double-click `start-hartii-miner.bat`)**
 ```powershell
-git clone https://github.com/hartiilabs/hartii-miner.git; cd hartii-miner
+git clone https://github.com/IboTheSecond/hartii-miner.git; cd hartii-miner
 .\scripts\install-windows.ps1
 # Dry-run verify first, then go live once your ASIC shows accepted shares:
 node src/cli.mjs start --live --allow 192.168.1.0/24
@@ -25,7 +25,7 @@ node src/cli.mjs start --live --allow 192.168.1.0/24
 
 **Linux and macOS**
 ```bash
-git clone https://github.com/hartiilabs/hartii-miner.git && cd hartii-miner
+git clone https://github.com/IboTheSecond/hartii-miner.git && cd hartii-miner
 node src/cli.mjs init
 node src/cli.mjs doctor
 node src/cli.mjs start                       # dry-run verify

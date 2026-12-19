@@ -6,7 +6,7 @@ Run your own local Quai Network stratum pool in under 2 minutes (Node.js 20+, ze
 
 **Windows (PowerShell or double-click `start-hartii-miner.bat`):**
 ```powershell
-git clone https://github.com/hartiilabs/hartii-miner.git
+git clone https://github.com/IboTheSecond/hartii-miner.git
 cd hartii-miner
 .\scripts\install-windows.ps1
 ```
@@ -19,7 +19,7 @@ node src/cli.mjs start
 
 **Linux / macOS:**
 ```bash
-git clone https://github.com/hartiilabs/hartii-miner.git && cd hartii-miner
+git clone https://github.com/IboTheSecond/hartii-miner.git && cd hartii-miner
 node src/cli.mjs init
 node src/cli.mjs doctor
 node src/cli.mjs start
