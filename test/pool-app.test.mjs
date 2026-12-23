@@ -27,8 +27,11 @@ const poolApp = (extra = {}, m = mockQuai()) => ({ app: new MinerApp({ mode: 'po
 const settle = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 const get = (port, path, { method = 'GET', host } = {}) => new Promise((resolve, reject) => { const r = http.request({ port, host: '127.0.0.1', path, method, headers: host ? { host } : {} }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: d })); }); r.on('error', reject); r.end(); });
 
-test('pool mode end to end: coinbase = pool address, two miners, PPLNS round recorded when the node accepts a workshare', { timeout: 60000 }, async () => {
+test('pool mode end to end: coinbase = pool address, two miners, PPLNS round recorded when the node accepts a workshare', { timeout: 60000 }, async (t) => {
   const { app, calls } = poolApp();
+  // The restart check stops the app on success. A failed assertion must also
+  // release its sockets and polling timers so the runner can report the error.
+  t.after(async () => { if (!app.stopped) await app.stop(); });
   await app.start(); await settle();
   assert.equal(calls[0].params[0].coinbase, POOL, 'the template is requested for the pool wallet, not for a miner');
   assert.equal(app.snapshot().mode, 'pool');
